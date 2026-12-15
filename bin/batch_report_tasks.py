@@ -41,7 +41,6 @@ def inputs(c, relative, suffix, *, nested=False, subdir="", start=0, end=20, thr
     paths = discover(root, suffix, c.scan_threads or threads or c.report_threads,
                      nested=nested, subdir=subdir, standard=c.report_layout == "standard",
                      index_dir=Path(c.log_dir) / "path-index", start=start, end=end,
-                     sample_ids=c.ids if relative != "kraken2/combined" else None,
                      signatures=c.signatures)
     return required(paths, root)
 
@@ -187,7 +186,6 @@ def kraken(c):
 def shard_inputs(c):
     shards = c.input_dir / "snp_db/shards"
     names = set()
-    allowed = set(c.ids) if c.ids else None
     if shards.is_dir():
         with os.scandir(shards) as entries:
             for entry in entries:
@@ -195,11 +193,6 @@ def shard_inputs(c):
                     continue
                 names.add(entry.name)
                 c.signatures.append(file_tag(entry.path, entry.stat()))
-                if allowed and entry.name.startswith("samples.") and entry.name.endswith(".txt"):
-                    with open(entry.path, encoding="utf-8") as handle:
-                        for line in handle:
-                            if line.strip() and line.strip() not in allowed:
-                                raise ValueError(f"--samplesheet не содержит {line.strip()}. Нужен полный список запуска.")
 
     def tags(prefix, suffix):
         return {name[len(prefix):-len(suffix)] for name in names
@@ -278,9 +271,8 @@ if __name__ == "__main__":
     config.outdir = Path(config.outdir)
     config.platform = Path(config.stage) / "tb-platform"
     config.general = Path(config.stage) / "general"
-    config.ids = None
-    if config.sheet_digest and key not in ("filter", "final", "kraken", "is6110"):
-        config.ids = Path("samplesheet.ids").read_text(encoding="utf-8").splitlines()
     config.signatures = []
     config.paths = prepare(config, key)
     run_checked(config, key, TASKS[key])
+    if key in ("samples", "fastp"):
+        status(100, f"образцов {len(config.paths):,}")

@@ -185,38 +185,32 @@ class PathDiscoveryTest(unittest.TestCase):
             paths = report_paths.discover(self.root, suffix, 3, index_dir=self.index, **kwargs)
         return jobs.required(paths, self.root)
 
-    def test_samplesheet_text_csv_and_aliases(self):
-        sheet = self.root / "sample sheet"
-        put(sheet, "\ufeff# header, comment\n\n B \r\nA.1\nB\n")
-        with patch("sys.stderr", io.StringIO()) as err:
-            self.assertEqual(report_paths.read_samplesheet(sheet), ["A.1", "B"])
-        self.assertIn("повторных ID 1", err.getvalue())
-        for alias in ("sample", "Sample", "id", "ID"):
-            put(sheet, f'\ufefffastq_1,{alias},fastq_2\r\n"missing, file",B,\r\nmissing,A.1,absent\r\n')
-            self.assertEqual(report_paths.read_samplesheet(sheet), ["A.1", "B"])
-        self.assertEqual(reports.parse_args(["--check", "--samplesheet", str(sheet)]).report_layout, "standard")
+    def test_reports_use_directory_inputs_only(self):
         self.assertEqual(reports.parse_args(["--check"]).report_layout, "scan")
+        sheet = self.root / "old.csv"
+        put(sheet, "sample,fastq_1,fastq_2\nA,read1,read2\n")
+        for args in (["--samplesheet", str(sheet)], [f"--samplesheet={sheet}"]):
+            with self.subTest(args=args):
+                result = subprocess.run(["bash", ROOT / "run_batch_reports.sh", "--check", *args],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--samplesheet", result.stderr)
 
-    def test_samplesheet_rejects_empty_or_unsafe_names(self):
-        sheet = self.root / "samples"
-        for content in ("# empty\n", "sample,fastq_1\n", "name,path\nA,file\n",
-                        "Sample,ID\nA,B\n", "ID,R1\n,abc\n", "A\n../bad", "/abs", "bad\tname"):
-            with self.subTest(content=content), self.assertRaisesRegex(ValueError, "--samplesheet"):
-                put(sheet, content)
-                report_paths.read_samplesheet(sheet)
-
-    def test_samplesheet_bypasses_top_level_listing_without_inventing_inputs(self):
-        for sample in ("B", "A.1"):
-            put(self.root / sample / (sample + ".txt"), "")
-            put(self.root / (sample + ".txt"), "")
-        ids = ["A.1", "B"]
-        with patch.object(os, "scandir", side_effect=AssertionError("unexpected listing")):
-            for nested in (True, False):
-                paths = self.discover(nested=nested, standard=True, sample_ids=ids)
-                self.assertEqual([p.name for p in paths], ["A.1.txt", "B.txt"])
-        for nested in (True, False):
-            paths = self.discover(nested=nested, standard=True, sample_ids=ids + ["absent"])
-            self.assertEqual([p.name for p in paths], ["A.1.txt", "B.txt"])
+    def test_progress_distinguishes_files_from_directories(self):
+        put(self.root / "A/A.txt", "")
+        put(self.root / "B/other.log", "")
+        put(self.root / "C/ignored.log", "")
+        put(self.root / ".hidden/.hidden.txt", "")
+        with patch.object(report_paths, "status") as notify:
+            self.assertEqual(self.discover(nested=True), [self.root / "A/A.txt"])
+        self.assertTrue(any(percent == -1 and "файлов 1 · папок 3 ·" in detail
+                            for (percent, detail), _ in notify.call_args_list))
+        self.assertEqual(notify.call_args_list[-1].args, (20, "data set · файлов 1"))
+        self.discover(nested=True, standard=True)
+        with patch.object(report_paths, "status") as notify:
+            self.assertEqual(self.discover(nested=True, standard=True), [self.root / "A/A.txt"])
+        self.assertTrue(any("файлов 1 · папок 3/3" in detail
+                            for (_, detail), _ in notify.call_args_list))
 
     def test_standard_avoids_sample_scans_and_reuses_root(self):
         for i in range(129):
@@ -349,26 +343,23 @@ class SyntheticReports(unittest.TestCase):
                     if row["status"] == "восстановлено"}
 
     def test_resume_after_failure_and_input_changes(self):
-        sheet = self.root / "original ids.txt"
-        put(sheet, "# original batch\nB\nabsent\nA\n")
         counts = self.shards / "counts.batch_1.tsv"
         original = counts.read_text()
         counts.unlink()
         put(self.platform / "general.tsv", "previous")
-        failed = self.collect("--samplesheet", sheet, "--report-jobs", "1")
+        failed = self.collect("--report-jobs", "1")
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("snp.log", failed.stderr)
         self.assertIn("--resume", failed.stderr)
         self.assertEqual((self.platform / "general.tsv").read_text(), "previous")
         self.assertFalse((self.out / ".batch-reports-resume/snp.json").exists())
         put(counts, original)
-        csv_sheet = self.root / "original ids.csv"
-        put(csv_sheet, "ID,R1,R2\nA,missing,\nB,absent,missing\nabsent,missing,\n")
-        flags = ("--samplesheet", csv_sheet, "--resume", "--report-jobs", "5")
+        flags = ("--resume", "--report-jobs", "5")
         resumed = self.collect(*flags)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertEqual(self.restored(), {"samples", "general", "fastp", "profiler"})
-        self.assertIn("восстановлено", resumed.stderr)
+        self.assertRegex(resumed.stderr, r"Список для сайта .*образцов 1 восстановлено")
+        self.assertRegex(resumed.stderr, r"Список для Excel .*образцов 2 восстановлено")
         self.assertIn("MEAN_COVERAGE", (self.platform / "general.tsv").read_text())
         self.assertEqual((self.platform / "general.tsv").read_text().count("\n"), 2)
         import openpyxl
@@ -387,21 +378,7 @@ class SyntheticReports(unittest.TestCase):
         self.assertIn("60,00", (self.platform / "general.tsv").read_text())
         self.assertIn("Sample\tvalue", (self.platform / "rd.tsv").read_text())
 
-    def test_resume_invalid_sheet_and_mismatched_shards(self):
-        sheet = self.root / "wrong.txt"
-        put(sheet, "A\nB\n")
-        put(self.shards / "samples.batch_1.txt", "A\nC\n")
-        put(self.platform / "general.tsv", "old")
-        result = self.collect("--samplesheet", sheet, "--resume", "--report-jobs", "5")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--samplesheet не содержит C", result.stderr)
-        self.assertEqual((self.platform / "general.tsv").read_text(), "old")
-        put(sheet, "../bad\n")
-        result = self.collect("--samplesheet", sheet, "--resume")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--samplesheet", result.stderr)
-
-    def test_resume_without_sheet_checks_dependencies_and_handles_broken_markers(self):
+    def test_resume_checks_dependencies_and_handles_broken_markers(self):
         flags = ("--report-jobs", "5", "--resume")
         first = self.collect(*flags)
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -431,6 +408,10 @@ class SyntheticReports(unittest.TestCase):
         self.assertRegex(result.stdout, r"На сборку отчётов ушло \d{2,}:\d{2}:\d{2}\.$")
         self.assertFalse(list(self.out.glob(".tb-lite-work-*")))
         self.assertIn("100%", result.stderr)
+        self.assertRegex(result.stderr, r"Список для сайта .*готово .*образцов 1")
+        self.assertRegex(result.stderr, r"Список для Excel .*готово .*образцов 2")
+        self.assertIn("Поиск bcftools · файлов 1 ·", (self.out / "logs/samples.log").read_text())
+        self.assertIn("Поиск fastp · файлов 2 ·", (self.out / "logs/fastp.log").read_text())
         self.assertNotIn("\033", result.stderr)
         self.assertEqual(source_snapshot(), original_files)
         self.assertFalse((self.out / "Reports").exists())
@@ -507,10 +488,9 @@ class SyntheticReports(unittest.TestCase):
             times = list(csv.DictReader(fh, delimiter="\t"))
         self.assertEqual({row["task"] for row in times}, set(reports.plan(False)))
         self.assertTrue(all(row["status"] == "готово" for row in times))
-        sheet = self.root / "original.csv"
-        put(sheet, "sample,fastq_1,fastq_2\nB,/missing,\nA,/absent,\nnot_published,/unused,\n")
-        from_sheet = self.collect("--samplesheet", sheet, "--resume", "--report-jobs", "5")
-        self.assertEqual(from_sheet.returncode, 0, from_sheet.stderr)
+        # Changing from indexed directory names to a full scan invalidates old checkpoints.
+        scanned = self.collect("--resume", "--report-jobs", "5")
+        self.assertEqual(scanned.returncode, 0, scanned.stderr)
         self.assertEqual(self.restored(), set())
         self.assertEqual(snapshot(), reference)
 

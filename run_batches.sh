@@ -46,7 +46,7 @@ usage() {
   --kraken2_db_2        Путь ко второй Kraken2 БД
   --kraken2_db_label_2  Лейбл второй Kraken2 БД
   --report-jobs N       Сколько отчётных задач выполняется одновременно (3)
-  --report-layout MODE  Поиск путей: scan (все файлы) или standard (по ID с индексом)
+  --report-layout MODE  Поиск путей: scan (по умолчанию) или standard (по именам папок с индексом)
   --scan-threads N      Потоки поиска на задачу (по умолчанию как при чтении)
   --general-threads N   Потоки чтения для general (8)
   --report-threads N    Потоки чтения на прочую задачу (4)
@@ -504,7 +504,7 @@ merge_unsupported_layouts() {
 
 run_final_reports() {
     local cmd=(bash "${PIPELINE_DIR}/run_batch_reports.sh" --profile "$PROFILE"
-               --input-dir "$OUTDIR" --outdir "$OUTDIR/Reports" --samplesheet "$INPUT"
+               --input-dir "$OUTDIR" --outdir "$OUTDIR/Reports"
                --log-dir "$OUTDIR/batch_reports/logs" "${REPORT_ARGS[@]}")
     if (( WITH_KRAKEN )); then cmd+=(--with-kraken); fi
 

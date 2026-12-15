@@ -69,7 +69,7 @@ def _link_or_copy(source, target):
 def _fingerprint(c, key):
     deps = [(dep, Path(f"{dep}.done").read_text()) for dep in c.dependencies[key]]
     settings = [key, c.code_signature, sys.version, sys.executable, str(c.input_dir), str(c.outdir),
-                c.report_layout, c.sheet_digest, deps]
+                c.report_layout, deps]
     digest = hashlib.sha256(json.dumps(settings).encode())
     for tag in sorted(c.signatures):
         digest.update(tag)

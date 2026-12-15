@@ -1,10 +1,8 @@
 """Discover published report inputs without assuming that all tables share one cohort."""
-import csv
 import hashlib
 import json
 import os
 import stat
-import sys
 import tempfile
 import time
 from contextlib import nullcontext
@@ -12,42 +10,6 @@ from itertools import islice
 from pathlib import Path
 
 from report_io import ordered_map, status
-
-
-def read_samplesheet(path):
-    """Return candidate IDs only. FASTQ columns need not point to existing files."""
-    ids = set()
-    duplicates = 0
-    header = None
-    column = 0
-    with Path(path).open(encoding="utf-8-sig", newline="") as handle:
-        rows = csv.reader(handle, strict=True)
-        for row in rows:
-            if not row or (len(row) == 1 and not row[0].strip()) or row[0].lstrip().startswith("#"):
-                continue
-            if header is None:
-                header = [field.strip() for field in row] if len(row) > 1 else []
-                if header:
-                    aliases = ("sample", "Sample", "id", "ID")
-                    columns = [i for i, field in enumerate(header) if field in aliases]
-                    if len(columns) != 1:
-                        raise ValueError("--samplesheet: нужна одна колонка sample, Sample, id или ID")
-                    column = columns[0]
-                    continue
-            if column >= len(row) or len(row) > (len(header) or 1):
-                raise ValueError(f"--samplesheet: неверное число колонок в строке {rows.line_num}")
-            name = row[column].strip()
-            if (not name or name.startswith(".") or "/" in name or "\\" in name
-                    or not name.isprintable()):
-                raise ValueError(f"--samplesheet: недопустимый ID в строке {rows.line_num}")
-            if name in ids:
-                duplicates += 1
-            ids.add(name)
-    if not ids:
-        raise ValueError("--samplesheet: нет имён образцов")
-    if duplicates:
-        print(f"--samplesheet: повторных ID {duplicates}, каждый будет учтён один раз", file=sys.stderr)
-    return sorted(ids)
 
 
 def file_tag(path, info):
@@ -117,7 +79,7 @@ def _standard_files(directory, sample, suffixes):
 
 
 def discover(root, suffix, threads, *, nested=False, subdir="", standard=False, index_dir=None,
-             start=0, end=20, sample_ids=None, signatures=None):
+             start=0, end=20, signatures=None):
     """Scan one root in bounded batches. Only cache names from its top level.
 
     A directory timestamp cannot validate changes inside its children. Always
@@ -128,17 +90,17 @@ def discover(root, suffix, threads, *, nested=False, subdir="", standard=False, 
     status(-1, f"{label} · поиск")
     suffixes = (suffix,) if isinstance(suffix, str) else suffix
     index = None
-    if sample_ids is None and standard and index_dir is not None and not index_dir.is_symlink():
+    if standard and index_dir is not None and not index_dir.is_symlink():
         candidate = index_dir / f"{label}.idx"
         if not candidate.is_symlink():
             index = candidate
-    cached = sample_ids
+    cached = None
     if index is not None:
         signature = _signature(root, suffixes, nested)
         cached = _load_index(index, signature)
 
     names, paths = [], []
-    scans = 0
+    checked = scans = 0
     cacheable = index is not None and cached is None
     last = 0
 
@@ -150,7 +112,7 @@ def discover(root, suffix, threads, *, nested=False, subdir="", standard=False, 
         while batch := list(islice(entries, size)):
             total += len(batch)
             now = time.monotonic()
-            if cached is None and not names and now - last_count >= 0.5:
+            if cached is None and not checked and now - last_count >= 0.5:
                 status(-1, f"{label} {total:,} · записей в каталоге")
                 last_count = now
             yield batch
@@ -176,10 +138,8 @@ def discover(root, suffix, threads, *, nested=False, subdir="", standard=False, 
                 directory = os.path.join(root, name, subdir)
                 matches = _standard_files(directory, name, suffixes) if standard else None
                 if matches is None:
-                    matches = _scan_sample(directory, suffixes, bool(subdir) or sample_ids is not None)
+                    matches = _scan_sample(directory, suffixes, bool(subdir))
                     fallback += 1
-            elif sample_ids is not None:
-                matches = _standard_files(root, name, suffixes) or []
             else:
                 path = root / name
                 matches = [(path, item.stat() if cached is None else path.stat())]
@@ -191,7 +151,9 @@ def discover(root, suffix, threads, *, nested=False, subdir="", standard=False, 
 
     with (os.scandir(root) if cached is None else nullcontext(iter(cached))) as entries:
         for selected, files, fallback, links, tags in ordered_map(visit, batches(entries), threads):
-            names.extend(selected)
+            checked += len(selected)
+            if cacheable:
+                names.extend(selected)
             paths.extend(files)
             if signatures is not None:
                 signatures.extend(tags)
@@ -199,18 +161,21 @@ def discover(root, suffix, threads, *, nested=False, subdir="", standard=False, 
             cacheable &= not links
             now = time.monotonic()
             if now - last >= 0.5:
+                detail = f"{label} · файлов {len(paths):,}"
+                if nested:
+                    detail += f" · папок {checked:,}"
                 if cached is not None:
-                    percent = start + (end - start) * len(names) / len(cached)
-                    status(percent, f"{label} {len(names):,}/{len(cached):,}")
+                    percent = start + (end - start) * checked / len(cached)
+                    status(percent, f"{detail}/{len(cached):,}")
                 else:
-                    rate = int(len(names) / max(now - started, 0.001))
-                    status(-1, f"{label} {len(names):,} · {rate:,}/с")
+                    rate = int(checked / max(now - started, 0.001))
+                    status(-1, f"{detail} · {rate:,}/с")
                 last = now
 
     if cacheable and names and signature == _signature(root, suffixes, nested):
         _save_index(index, signature, names)
     status(end, f"{label} · файлов {len(paths):,}")
-    method = "samplesheet" if sample_ids is not None else ("индекс использован" if cached is not None else "индекс нет")
+    method = "индекс использован" if cached is not None else "индекс нет"
     print(f"Поиск {label} · файлов {len(paths)} · обходов подпапок {scans} · {method} · "
           f"{time.monotonic() - started:.2f} с", flush=True)
     return paths

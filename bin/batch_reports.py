@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import fcntl
-import hashlib
 import importlib.util
 import json
 import os
@@ -19,7 +17,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from report_paths import read_samplesheet
 from report_resume import code_signature
 
 BIN = Path(__file__).resolve().parent
@@ -42,15 +39,14 @@ def parse_args(argv=None):
     )
     parser.add_argument("--check", action="store_true", help="проверить окружение без чтения результатов")
     parser.add_argument("--input-dir", default=argparse.SUPPRESS, help="каталог готовых данных батчей (чтение)")
-    parser.add_argument("--samplesheet", metavar="FILE", help="полный исходный список ID или CSV с именами образцов")
     parser.add_argument("--resume", action="store_true", help="восстановить проверенные задачи из --outdir")
     parser.add_argument("--outdir", default=argparse.SUPPRESS, help="куда записать general/ и tb-platform/")
     parser.add_argument("--log-dir", default=argparse.SUPPRESS, help="каталог журналов (по умолчанию <outdir>/logs)")
     parser.add_argument("--report-tmpdir", default=argparse.SUPPRESS,
                         help="каталог для временных файлов (по умолчанию внутри --outdir)")
     parser.add_argument("--report-jobs", type=positive, default=3, help="одновременно работающих задач")
-    parser.add_argument("--report-layout", choices=("scan", "standard"), default=argparse.SUPPRESS,
-                        help="scan ищет все файлы, standard строит пути по ID (по умолчанию с --samplesheet)")
+    parser.add_argument("--report-layout", choices=("scan", "standard"), default="scan",
+                        help="scan ищет все совпадения, standard строит пути по именам папок образцов")
     parser.add_argument("--scan-threads", type=positive,
                         help="потоки поиска на задачу (по умолчанию как для чтения этой задачи)")
     parser.add_argument("--report-threads", type=positive, default=4, help="потоки чтения на задачу")
@@ -60,8 +56,6 @@ def parse_args(argv=None):
     parser.add_argument("--snp-sort-mem", default="2G", help="начальный буфер на один вызов GNU sort, например 8G")
     parser.add_argument("--with-kraken", action="store_true", help="добавить готовые сводки Kraken")
     args = parser.parse_args(argv)
-    if not hasattr(args, "report_layout"):
-        args.report_layout = "standard" if args.samplesheet else "scan"
     if not args.check and not (getattr(args, "input_dir", "") and getattr(args, "outdir", "")):
         parser.error("укажите --input-dir и --outdir")
     if not re.fullmatch(r"[1-9][0-9]*[KMGT%]?", args.snp_sort_mem):
@@ -79,6 +73,7 @@ class Task:
     process: subprocess.Popen | None = None
     started: float = 0
     elapsed: int = 0
+    restored: bool = False
 
 
 def plan(kraken):
@@ -187,9 +182,9 @@ def schedule(args, work, stage, logs, display, lock_fd):
                     continue
                 t.elapsed = int(time.monotonic() - t.started)
                 code = t.process.poll()
+                status = work / f"{key}.status"
                 if code is None:
                     active += 1
-                    status = work / f"{key}.status"
                     if status.exists():
                         value, t.detail = status.read_text().split("\t", 1)
                         t.percent = min(99, int(value))
@@ -203,7 +198,11 @@ def schedule(args, work, stage, logs, display, lock_fd):
                         tail = handle.read().decode(errors="replace")
                     raise RuntimeError(f"{t.label} — см. {log}\n{tail}")
                 t.state, t.percent = "готово", 100
-                t.detail = "восстановлено" if (work / f"{key}.restored").exists() else ""
+                t.restored = (work / f"{key}.restored").exists()
+                t.detail = "восстановлено" if t.restored else ""
+                if key in ("samples", "fastp"):
+                    _, count = status.read_text().split("\t", 1)
+                    t.detail = f"{count} {t.detail}".rstrip()
 
             for key, t in tasks.items():
                 if active >= args.report_jobs:
@@ -236,7 +235,7 @@ def schedule(args, work, stage, logs, display, lock_fd):
         with (logs / "timings.tsv").open("w") as timing:
             print("task\tstatus\tseconds", file=timing)
             for key, task in tasks.items():
-                state = task.detail if task.detail == "восстановлено" else task.state
+                state = "восстановлено" if task.restored else task.state
                 print(key, state, task.elapsed, sep="\t", file=timing)
 
 
@@ -264,12 +263,6 @@ def build(args):
           f"потоки чтения {args.report_threads}, general {args.general_threads} · "
           f"процессы JSON {args.profiler_jobs} · SNP {args.snp_threads}, sort {args.snp_sort_mem}", flush=True)
     print(f"Поиск {args.report_layout} · потоки на задачу {args.scan_threads or 'как при чтении'}", flush=True)
-    sheet = None
-    if args.samplesheet:
-        ids = read_samplesheet(args.samplesheet)
-        sheet = ("\n".join(ids) + "\n").encode()
-        print(f"Список образцов · {len(ids):,} уникальных ID · {args.samplesheet}", flush=True)
-    args.sheet_digest = hashlib.sha256(sheet).hexdigest() if sheet else None
     if args.check:
         return
     display = Display(sys.stderr)
@@ -301,8 +294,6 @@ def build(args):
             stage = Path(stage)
             (stage / "general").mkdir()
             (stage / "tb-platform").mkdir()
-            if sheet:
-                (Path(work) / "samplesheet.ids").write_bytes(sheet)
             # Keep the output lock alive if the parent is killed mid-checkpoint.
             try:
                 schedule(args, Path(work), stage, logs, display, lock.fileno())
@@ -328,5 +319,5 @@ if __name__ == "__main__":
         build(parse_args())
     except KeyboardInterrupt:
         sys.exit(130)
-    except (OSError, RuntimeError, ValueError, csv.Error) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         sys.exit(f"Ошибка сборки отчётов: {exc}")
