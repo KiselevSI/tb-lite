@@ -46,7 +46,7 @@ def parse_args(argv=None):
     parser.add_argument("--general-threads", type=positive, default=8, help="потоки чтения general")
     parser.add_argument("--profiler-jobs", type=positive, default=2, help="процессы чтения JSON")
     parser.add_argument("--snp-threads", type=positive, default=4, help="потоки sort и pigz")
-    parser.add_argument("--snp-sort-mem", default="2G", help="буфер GNU sort для SNP, например 8G")
+    parser.add_argument("--snp-sort-mem", default="2G", help="начальный буфер на один вызов GNU sort, например 8G")
     parser.add_argument("--with-kraken", action="store_true", help="добавить готовые сводки Kraken")
     args = parser.parse_args(argv)
     if not args.check and not (getattr(args, "input_dir", "") and getattr(args, "outdir", "")):
@@ -88,15 +88,25 @@ def plan(kraken):
     return tasks
 
 
+def format_elapsed(seconds):
+    hours, rem = divmod(int(seconds), 3600)
+    return f"{hours:02}:{rem // 60:02}:{rem % 60:02}"
+
+
 class Display:
     def __init__(self, stream):
         self.stream = stream
+        self.started = time.monotonic()
         self.live = stream.isatty() and os.environ.get("TERM") != "dumb"
         self.color = self.live and "NO_COLOR" not in os.environ
         self.lines = 0
         self.previous = {}
 
+    def elapsed(self):
+        return format_elapsed(time.monotonic() - self.started)
+
     def show(self, tasks):
+        elapsed = self.elapsed()
         width = shutil.get_terminal_size((100, 24)).columns - 1
         if self.live:
             if self.lines:
@@ -104,7 +114,8 @@ class Display:
             done = sum(t.state == "готово" for t in tasks.values())
             active = sum(t.state == "идёт" for t in tasks.values())
             waiting = sum(t.state == "очередь" for t in tasks.values())
-            title = f"TB-Lite   Отчёты   ·   готово {done}/{len(tasks)}   ·   в работе {active}   ·   в очереди {waiting}"
+            title = (f"TB-Lite Отчёты · прошло {elapsed} · готово {done}/{len(tasks)}"
+                     f" · в работе {active} · в очереди {waiting}")
             print("\033[2K" + title[:width], file=self.stream)
             self.lines = len(tasks) + 1
         for key, task in tasks.items():
@@ -117,14 +128,13 @@ class Display:
             size = max(0, min(18, width - 68)) if self.live else 0
             filled = size * task.percent // 100
             bar = "█" * filled + "░" * (size - filled)
-            hours, rem = divmod(task.elapsed, 3600)
-            duration = f"{hours:02}:{rem // 60:02}:{rem % 60:02}" if task.started else ""
+            duration = format_elapsed(task.elapsed) if task.started else ""
             row = (f"{symbol} {task.label:<17} {task.state:<8} {task.percent:3}% "
                    f"{bar} {duration:>8}  {task.detail}").rstrip()
             if self.live:
                 row = "\033[2K" + row[:width]
             else:
-                row = time.strftime("%H:%M:%S ") + row
+                row = time.strftime("%H:%M:%S ") + f"[прошло {elapsed}] {row}"
             if self.color:
                 row = f"\033[{color}m{row}\033[0m"
             print(row, file=self.stream)
@@ -147,9 +157,8 @@ def stop_workers(tasks):
         t.state, t.detail = "отменено", ""
 
 
-def schedule(args, work, stage, logs):
+def schedule(args, work, stage, logs, display):
     tasks = plan(args.with_kraken)
-    display = Display(sys.stderr)
     (work / "config.json").write_text(json.dumps(dict(vars(args), stage=str(stage))))
     display.show(tasks)
     try:
@@ -236,6 +245,7 @@ def build(args):
           f"процессы JSON {args.profiler_jobs} · SNP {args.snp_threads}, sort {args.snp_sort_mem}", flush=True)
     if args.check:
         return
+    display = Display(sys.stderr)
     source = Path(args.input_dir).resolve(strict=True)
     if not source.is_dir():
         raise RuntimeError(f"Нет каталога с данными {source}")
@@ -258,7 +268,7 @@ def build(args):
             stage = Path(stage)
             (stage / "general").mkdir()
             (stage / "tb-platform").mkdir()
-            schedule(args, Path(work), stage, logs)
+            schedule(args, Path(work), stage, logs, display)
             # Never replace the Reports tree: it contains unrelated and per-batch outputs.
             files = [(src, out / src.relative_to(stage))
                      for src in sorted(stage.rglob("*")) if src.is_file()]
@@ -269,6 +279,7 @@ def build(args):
             for src, dest in files:
                 src.replace(dest)
     print(f"Отчёты опубликованы в {out}. Журналы в {logs}.")
+    print(f"На сборку отчётов ушло {display.elapsed()}.")
 
 
 if __name__ == "__main__":

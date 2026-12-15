@@ -55,7 +55,28 @@ class SchedulerTest(unittest.TestCase):
         display.show(tasks)
         display.show(tasks)
         self.assertNotIn("\033", stream.getvalue())
+        self.assertIn("[прошло ", stream.getvalue())
         self.assertEqual(len(stream.getvalue().splitlines()), len(tasks))
+
+    def test_elapsed_spans_days_and_keeps_running_after_last_refresh(self):
+        stream = io.StringIO()
+        stream.isatty = lambda: True
+        tasks = reports.plan(False)
+        task = tasks["general"]
+        task.started, task.elapsed, task.state, task.percent = 123, 3723, "готово", 100
+        with patch.dict(os.environ, TERM="xterm", COLUMNS="80"), \
+                patch.object(reports.time, "monotonic", return_value=100) as clock:
+            display = reports.Display(stream)
+            display.show(tasks)
+            clock.return_value += 7 * 86400 + 125.9
+            display.show(tasks)
+            clock.return_value += 4
+            self.assertEqual(display.elapsed(), "168:02:09")
+        text = stream.getvalue()
+        self.assertIn("прошло 00:00:00", text)
+        self.assertIn("прошло 168:02:05", text)
+        self.assertIn("в очереди 10", text)
+        self.assertEqual(text.count("01:02:03"), 2)
 
     def test_parallel_reading(self):
         self.assertEqual(list(ordered_map(str, iter(range(50)), 3)), list(map(str, range(50))))
@@ -201,6 +222,7 @@ class SyntheticReports(unittest.TestCase):
         result = self.collect("--report-jobs", "3", "--general-threads", "2", "--with-kraken")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"{self.out}/.tb-lite-work-", result.stdout)
+        self.assertRegex(result.stdout, r"На сборку отчётов ушло \d{2,}:\d{2}:\d{2}\.$")
         self.assertFalse(list(self.out.glob(".tb-lite-work-*")))
         self.assertIn("100%", result.stderr)
         self.assertNotIn("\033", result.stderr)
@@ -291,6 +313,7 @@ class SyntheticReports(unittest.TestCase):
         result = self.collect("--report-jobs", "3")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("snp.log", result.stderr)
+        self.assertNotIn("На сборку отчётов ушло", result.stdout)
         self.assertEqual((self.platform / "general.tsv").read_text(), "previous")
         self.assertFalse((self.platform / "snp").exists())
         self.assertFalse(list(self.out.glob(".reports-*")))
