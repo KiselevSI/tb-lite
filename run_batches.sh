@@ -45,6 +45,8 @@ usage() {
   --kraken2_db_2        Путь ко второй Kraken2 БД
   --kraken2_db_label_2  Лейбл второй Kraken2 БД
   --report-jobs N       Сколько отчётных задач выполняется одновременно (3)
+  --report-layout MODE  Поиск путей: scan (все файлы) или standard (по ID с индексом)
+  --scan-threads N      Потоки поиска на задачу (по умолчанию как при чтении)
   --general-threads N   Потоки чтения для general (8)
   --report-threads N    Потоки чтения на прочую задачу (4)
   --profiler-jobs N     Процессы разбора JSON (2)
@@ -85,7 +87,10 @@ while [[ $# -gt 0 ]]; do
         --kraken2_db_label) KRAKEN2_DB_LABEL="$2"; shift 2 ;;
         --kraken2_db_2) KRAKEN2_DB_2="$2"; shift 2 ;;
         --kraken2_db_label_2) KRAKEN2_DB_LABEL_2="$2"; shift 2 ;;
-        --report-jobs|--general-threads|--report-threads|--profiler-jobs|--snp-threads)
+        --report-layout)
+            [[ ${2:-} == scan || ${2:-} == standard ]] || { echo "$1: ожидается scan или standard" >&2; exit 2; }
+            REPORT_ARGS+=("$1" "$2"); shift 2 ;;
+        --report-jobs|--scan-threads|--general-threads|--report-threads|--profiler-jobs|--snp-threads)
             [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "$1: нужно положительное целое число" >&2; exit 2; }
             REPORT_ARGS+=("$1" "$2"); shift 2 ;;
         --snp-sort-mem)

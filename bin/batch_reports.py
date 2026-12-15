@@ -42,6 +42,10 @@ def parse_args(argv=None):
     parser.add_argument("--report-tmpdir", default=argparse.SUPPRESS,
                         help="каталог для временных файлов (по умолчанию внутри --outdir)")
     parser.add_argument("--report-jobs", type=positive, default=3, help="одновременно работающих задач")
+    parser.add_argument("--report-layout", choices=("scan", "standard"), default="scan",
+                        help="scan ищет все файлы, standard строит пути по ID и кэширует списки каталогов")
+    parser.add_argument("--scan-threads", type=positive,
+                        help="потоки поиска на задачу (по умолчанию как для чтения этой задачи)")
     parser.add_argument("--report-threads", type=positive, default=4, help="потоки чтения на задачу")
     parser.add_argument("--general-threads", type=positive, default=8, help="потоки чтения general")
     parser.add_argument("--profiler-jobs", type=positive, default=2, help="процессы чтения JSON")
@@ -70,8 +74,9 @@ class Task:
 
 def plan(kraken):
     tasks = {
-        "samples": Task("Списки образцов"),
+        "samples": Task("Список для сайта"),
         "general": Task("general.tsv", ("samples",)),
+        "fastp": Task("Список для Excel"),
         "profiler": Task("TB-Profiler ×3"),
         "snp": Task("SNP + SQL"),
         "is6110": Task("IS6110"),
@@ -83,7 +88,7 @@ def plan(kraken):
     }
     if kraken:
         tasks["kraken"] = Task("Kraken")
-    needs = ("general", "profiler", "spoligo", "filter") + (("kraken",) if kraken else ())
+    needs = ("fastp", "general", "profiler", "spoligo", "filter") + (("kraken",) if kraken else ())
     tasks["final"] = Task("FINAL_TABLE.xlsx", needs)
     return tasks
 
@@ -119,17 +124,19 @@ class Display:
             print("\033[2K" + title[:width], file=self.stream)
             self.lines = len(tasks) + 1
         for key, task in tasks.items():
-            step = (task.state, task.percent // 10)
+            counting = task.percent < 0 and task.state == "идёт"
+            step = (task.state, task.percent // 10, task.elapsed // 60 if counting else 0)
             if not self.live and self.previous.get(key) == step:
                 continue
             self.previous[key] = step
             symbol, color = {"очередь": ("·", 90), "идёт": ("▶", 36), "готово": ("✓", 32),
                              "ошибка": ("✗", 31), "отменено": ("–", 33)}[task.state]
-            size = max(0, min(18, width - 68)) if self.live else 0
-            filled = size * task.percent // 100
+            size = max(0, min(18, width - 68)) if self.live and not counting else 0
+            filled = size * max(task.percent, 0) // 100
             bar = "█" * filled + "░" * (size - filled)
             duration = format_elapsed(task.elapsed) if task.started else ""
-            row = (f"{symbol} {task.label:<17} {task.state:<8} {task.percent:3}% "
+            percentage = "   …" if task.percent < 0 else f"{task.percent:3}%"
+            row = (f"{symbol} {task.label:<17} {task.state:<8} {percentage} "
                    f"{bar} {duration:>8}  {task.detail}").rstrip()
             if self.live:
                 row = "\033[2K" + row[:width]
@@ -159,7 +166,7 @@ def stop_workers(tasks):
 
 def schedule(args, work, stage, logs, display):
     tasks = plan(args.with_kraken)
-    (work / "config.json").write_text(json.dumps(dict(vars(args), stage=str(stage))))
+    (work / "config.json").write_text(json.dumps(dict(vars(args), stage=str(stage), log_dir=str(logs))))
     display.show(tasks)
     try:
         while True:
@@ -243,6 +250,7 @@ def build(args):
     print(f"TB-Lite · {sys.executable} · одновременно задач {args.report_jobs} · "
           f"потоки чтения {args.report_threads}, general {args.general_threads} · "
           f"процессы JSON {args.profiler_jobs} · SNP {args.snp_threads}, sort {args.snp_sort_mem}", flush=True)
+    print(f"Поиск {args.report_layout} · потоки на задачу {args.scan_threads or 'как при чтении'}", flush=True)
     if args.check:
         return
     display = Display(sys.stderr)

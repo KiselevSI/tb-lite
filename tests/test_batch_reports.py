@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 import batch_report_tasks as jobs
 import batch_reports as reports
+import report_paths
 from concat_tables import concatenate
 from report_io import ordered_map
 
@@ -36,6 +37,10 @@ class SchedulerTest(unittest.TestCase):
             self.assertEqual(set(tasks["filter"].needs), {"tblg", "tbmix"})
             self.assertIn("samples", tasks["general"].needs)
             self.assertIn("samples", tasks["tbmix"].needs)
+            self.assertIn("fastp", tasks["final"].needs)
+            self.assertNotIn("fastp", tasks["general"].needs)
+            self.assertNotIn("fastp", tasks["tbmix"].needs)
+            self.assertFalse(tasks["fastp"].needs)
 
     def test_progress(self):
         tasks = reports.plan(False)
@@ -75,8 +80,17 @@ class SchedulerTest(unittest.TestCase):
         text = stream.getvalue()
         self.assertIn("прошло 00:00:00", text)
         self.assertIn("прошло 168:02:05", text)
-        self.assertIn("в очереди 10", text)
+        self.assertIn("в очереди 11", text)
         self.assertEqual(text.count("01:02:03"), 2)
+
+    def test_counting_before_total_is_known(self):
+        task = reports.Task("Список для Excel", state="идёт", percent=-1, detail="fastp 2,048")
+        stream = io.StringIO()
+        display = reports.Display(stream)
+        for task.elapsed in (1, 2, 60):
+            display.show({"fastp": task})
+        self.assertEqual(stream.getvalue().count("fastp 2,048"), 2)
+        self.assertNotIn("-1%", stream.getvalue())
 
     def test_parallel_reading(self):
         self.assertEqual(list(ordered_map(str, iter(range(50)), 3)), list(map(str, range(50))))
@@ -101,13 +115,14 @@ class SchedulerTest(unittest.TestCase):
             for file in (root / "legacy").glob("*.tsv"):
                 self.assertEqual(file.read_bytes(), (root / "direct" / file.name).read_bytes())
             with patch.object(jobs, "status"):
-                config = type("Config", (), dict(input_dir=root, platform=root / "empty", report_threads=1))
+                config = type("Config", (), dict(input_dir=root, platform=root / "empty",
+                                                  report_threads=1, scan_threads=None))
                 jobs.is6110(config)
             self.assertIn("runs_selected\t0", (root / "empty/is6110/import_stats.tsv").read_text())
 
     def test_invalid_budget(self):
         for option in ("--report-jobs", "--general-threads", "--snp-threads", "--profiler-jobs",
-                       "--report-threads", "--snp-sort-mem"):
+                       "--report-threads", "--snp-sort-mem", "--scan-threads", "--report-layout"):
             with self.subTest(option=option), patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
                 reports.parse_args(["--input-dir", "data", "--outdir", "tmp", option, "0"])
 
@@ -155,6 +170,85 @@ class SchedulerTest(unittest.TestCase):
             self.assertIn("TB_LITE_REPORT_CONDA", result.stderr)
 
 
+class PathDiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "data set"
+        self.index = Path(temp.name) / "index"
+
+    def discover(self, suffix=".txt", **kwargs):
+        with patch("sys.stdout", io.StringIO()):
+            paths = report_paths.discover(self.root, suffix, 3, index_dir=self.index, **kwargs)
+        return jobs.required(paths, self.root)
+
+    def test_standard_avoids_sample_scans_and_reuses_root(self):
+        for i in range(129):
+            put(self.root / f"A.{i}/A.{i}.txt", "")
+        put(self.root / ".hidden/.hidden.txt", "")
+        put(self.root / "other", "")
+        expected = self.discover(nested=True)
+        self.assertEqual(len(expected), 129)
+        with patch.object(report_paths, "_scan_sample", side_effect=AssertionError("unexpected scan")), \
+                patch.object(report_paths, "status") as notify:
+            self.assertEqual(self.discover(nested=True, standard=True), expected)
+            self.assertEqual(notify.call_args_list[0].args[0], -1)
+            self.assertIn("129", notify.call_args_list[-1].args[1])
+        with patch.object(os, "scandir", side_effect=AssertionError("unexpected listing")):
+            self.assertEqual(self.discover(nested=True, standard=True), expected)
+
+    def test_index_rechecks_nested_paths_and_handles_missing_subdir(self):
+        first = self.root / "A/results/A.txt"
+        put(first, "")
+        (self.root / "B").mkdir()
+        self.assertEqual(self.discover(nested=True, standard=True, subdir="results"), [first])
+        renamed = first.with_name("old.name.txt")
+        first.rename(renamed)
+        second = self.root / "B/results/B.txt"
+        put(second, "")
+        self.assertEqual(self.discover(nested=True, standard=True, subdir="results"), [second, renamed])
+        put(self.root / "B/results/old.name.txt", "")
+        with self.assertRaisesRegex(ValueError, "Повтор имени"):
+            self.discover(nested=True, subdir="results")
+        second.unlink()
+        with self.assertRaisesRegex(ValueError, "Повтор имени"):
+            self.discover(nested=True, standard=True, subdir="results")
+
+    def test_fallback_reads_both_suffixes_once(self):
+        put(self.root / "A/A.tsv", "")
+        put(self.root / "A/other.log", "")
+        put(self.root / "B/B.tsv", "")
+        put(self.root / "B/B.log", "")
+        suffixes = (".tsv", ".log")
+        expected = self.discover(suffixes, nested=True)
+        with patch.object(report_paths, "_scan_sample", wraps=report_paths._scan_sample) as scan:
+            self.assertEqual(self.discover(suffixes, nested=True, standard=True), expected)
+            scan.assert_called_once()
+
+    def test_changed_root_and_damaged_cache_are_rescanned(self):
+        first, second = self.root / "A.txt", self.root / "B.txt"
+        put(first, "")
+        self.assertEqual(self.discover(standard=True), [first])
+        put(second, "")
+        changed = self.root.stat().st_mtime_ns + 1_000_000_000
+        os.utime(self.root, ns=(changed, changed))
+        self.assertEqual(self.discover(standard=True), [first, second])
+        index = next(self.index.glob("*.idx"))
+        index.write_bytes(index.read_bytes().replace(b"B.txt", b"Z.txt"))
+        self.assertEqual(self.discover(standard=True), [first, second])
+        with patch.object(os, "scandir", side_effect=AssertionError("unexpected listing")):
+            self.assertEqual(self.discover(standard=True), [first, second])
+
+    def test_flat_symlink_does_not_cache_target_state(self):
+        path = self.root / "alias.txt"
+        target = self.root.parent / "target"
+        put(self.root / "other.txt", "")
+        path.symlink_to(target)
+        self.assertEqual(len(self.discover(standard=True)), 1)
+        put(target, "")
+        self.assertEqual(len(self.discover(standard=True)), 2)
+
+
 @unittest.skipUnless(HAS_EXCEL, "requires the report Python environment")
 class SyntheticReports(unittest.TestCase):
     def setUp(self):
@@ -167,7 +261,7 @@ class SyntheticReports(unittest.TestCase):
         self.general = self.out / "general"
         # Run the report writers with private dummy reference files.
         (self.root / "bin").mkdir()
-        for name in ("batch_reports.py", "batch_report_tasks.py", "report_io.py", "profiler_parser.py",
+        for name in ("batch_reports.py", "batch_report_tasks.py", "report_io.py", "report_paths.py", "profiler_parser.py",
                      "filter_tbmix.py", "filter_table_by_samples.py", "concat_tables.py", "build_spoligo_table.py",
                      "build_metrics_table.py", "build_is6110_tables.py", "build_final_table.py",
                      "kraken_top_hits.py", "merge_snp_shards.sh", "write_import_snp_sql.py"):
@@ -266,7 +360,7 @@ class SyntheticReports(unittest.TestCase):
         def snapshot():
             data = {}
             for path in self.out.rglob("*"):
-                if not path.is_file() or path.parent == self.out or path.parent == self.out / "logs":
+                if not path.is_file() or path.parent == self.out or self.out / "logs" in path.parents:
                     continue
                 if path.suffix == ".xlsx":
                     workbook = openpyxl.load_workbook(path)
@@ -287,9 +381,16 @@ class SyntheticReports(unittest.TestCase):
         self.assertFalse(list(self.root.glob(".tb-lite-work-*")))
         reference = snapshot()
         self.assertEqual(len(reference), 28)
-        parallel = self.collect("--report-jobs", "4", "--report-threads", "2")
+        parallel = self.collect("--report-jobs", "4", "--report-threads", "2",
+                                "--report-layout", "standard", "--scan-threads", "3")
         self.assertEqual(parallel.returncode, 0, parallel.stderr)
         self.assertEqual(snapshot(), reference)
+        self.assertIn("обходов подпапок 0", (self.out / "logs/fastp.log").read_text())
+        self.assertIn("обходов подпапок 0", (self.out / "logs/general.log").read_text())
+        cached = self.collect("--report-jobs", "4", "--report-layout", "standard")
+        self.assertEqual(cached.returncode, 0, cached.stderr)
+        self.assertEqual(snapshot(), reference)
+        self.assertIn("индекс использован", (self.out / "logs/fastp.log").read_text())
         with (self.out / "logs/timings.tsv").open() as fh:
             times = list(csv.DictReader(fh, delimiter="\t"))
         self.assertEqual({row["task"] for row in times}, set(reports.plan(False)))

@@ -4,10 +4,12 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 from report_io import ordered_map, progress, status
+from report_paths import discover
 
 BIN = Path(__file__).resolve().parent
 ASSETS = BIN.parent / "assets"
@@ -22,17 +24,6 @@ def script(name, *args):
     subprocess.run([sys.executable, BIN / name, *map(str, args)], check=True)
 
 
-def scan(directory, suffixes):
-    with os.scandir(directory) as entries:
-        return [Path(e.path) for e in entries if not e.name.startswith(".")
-                and e.name.endswith(suffixes) and e.is_file()]
-
-
-def samples_in(directory):
-    with os.scandir(directory) as entries:
-        return [e.path for e in entries if not e.name.startswith(".") and e.is_dir()]
-
-
 def required(paths, source):
     if not paths:
         raise ValueError(f"Нет входных файлов: {source}")
@@ -44,21 +35,12 @@ def required(paths, source):
     return paths
 
 
-def per_sample(root, suffix, threads, start=0, end=20, subdir=""):
-    """Read each sample directory once. Do not glob recursively over outdir."""
-    directories = samples_in(root)
-
-    def visit(directory):
-        try:
-            return scan(os.path.join(directory, subdir), suffix)
-        except FileNotFoundError:
-            if subdir:
-                return []
-            raise
-
-    listing = ordered_map(visit, directories, threads)
-    entries = progress(listing, len(directories), start, end, root.name)
-    return required([p for group in entries for p in group], root)
+def inputs(c, relative, suffix, *, nested=False, subdir="", start=0, end=20, threads=None):
+    root = c.input_dir / relative
+    paths = discover(root, suffix, c.scan_threads or threads or c.report_threads,
+                     nested=nested, subdir=subdir, standard=c.report_layout == "standard",
+                     index_dir=Path(c.log_dir) / "path-index", start=start, end=end)
+    return required(paths, root)
 
 
 def manifest(name, paths):
@@ -74,20 +56,25 @@ def restrict(source, column, output):
 
 
 def samples(c):
-    root = c.input_dir / "stats/bcftools"
-    stats = required(scan(root, ".bcftools_stats.txt"), root)
+    stats = inputs(c, "stats/bcftools", ".bcftools_stats.txt", end=90)
+    status(95, "запись списка для сайта")
     manifest("stats.list", stats)
     manifest("passed_samples.txt", sorted(p.name.removesuffix(".bcftools_stats.txt") for p in stats))
-    paths = per_sample(c.input_dir / "fastp", ".fastp.json", c.report_threads, 5, 95)
+
+
+def fastp(c):
+    paths = inputs(c, "fastp", ".fastp.json", nested=True, end=90)
+    status(95, "запись списка для Excel")
     ids = sorted(p.name.removesuffix(".fastp.json") for p in paths)
     manifest("all_samples.tsv", ["ID", *ids])
 
 
 def general(c):
     threads = c.general_threads
-    manifest("wgs.list", per_sample(c.input_dir / "stats/picard/wgs", ".CollectWgsMetrics.coverage_metrics",
-                                    threads, 0, 10))
-    manifest("flagstat.list", per_sample(c.input_dir / "stats/samtools/flagstat", ".flagstat", threads, 10, 20))
+    manifest("wgs.list", inputs(c, "stats/picard/wgs", ".CollectWgsMetrics.coverage_metrics",
+                                nested=True, end=10, threads=threads))
+    manifest("flagstat.list", inputs(c, "stats/samtools/flagstat", ".flagstat",
+                                     nested=True, start=10, threads=threads))
     script("build_metrics_table.py", "--threads", threads, "--round", "--wgs-list", "wgs.list",
            "--bcftools-list", "stats.list", "--flagstat-list", "flagstat.list", "-o", GENERAL)
     status(95, "отбор для TB Platform")
@@ -100,19 +87,17 @@ def concat(c, paths, output):
 
 
 def rd(c):
-    paths = per_sample(c.input_dir / "rd", ".rd.tsv", c.report_threads)
+    paths = inputs(c, "rd", ".rd.tsv", nested=True)
     concat(c, paths, c.platform / "rd.tsv")
 
 
 def tblg(c):
-    root = c.input_dir / "lineage"
-    concat(c, required(scan(root, ".lg.tsv"), root), TBLG)
+    concat(c, inputs(c, "lineage", ".lg.tsv"), TBLG)
     shutil.copyfile(TBLG, c.platform / TBLG)
 
 
 def tbmix(c):
-    root = c.input_dir / "tb-mix"
-    concat(c, required(scan(root, ".mix.tsv"), root), MIX)
+    concat(c, inputs(c, "tb-mix", ".mix.tsv"), MIX)
     status(95, "отбор для TB Platform")
     restrict(MIX, "Sample", c.platform / MIX)
 
@@ -127,7 +112,7 @@ def filter_mix(c):
 def spoligo(c):
     from build_spoligo_table import read_codes, build_tables
     root = c.input_dir / "spotyping"
-    paths = per_sample(root, (".tsv", ".log"), c.report_threads)
+    paths = inputs(c, "spotyping", (".tsv", ".log"), nested=True)
     tables = required([p for p in paths if p.suffix == ".tsv"], root / "*/*.tsv")
     logs = required([p for p in paths if p.suffix == ".log"], root / "*/*.log")
     with Path(SPOL).open("w", encoding="utf-8") as out:
@@ -140,7 +125,7 @@ def spoligo(c):
 
 def profiler(c):
     from profiler_parser import write_batch_workbooks
-    paths = per_sample(c.input_dir / "tb-profiler/drug-resist", ".results.json", c.report_threads, subdir="results")
+    paths = inputs(c, "tb-profiler/drug-resist", ".results.json", nested=True, subdir="results")
     write_batch_workbooks(paths, ASSETS / "h37rv.gbk", c.profiler_jobs, c.platform, c.general)
 
 
@@ -150,8 +135,15 @@ def is6110(c):
     def visit(directory):
         dirs, tables = [], []
         links = False
+        # A single large directory can account for an entire level. Only
+        # that one worker can publish counts without racing other workers.
+        single = len(directories) == 1
+        last = time.monotonic()
         with os.scandir(directory) as entries:
-            for e in entries:
+            for count, e in enumerate(entries, 1):
+                if single and count % 128 == 0 and time.monotonic() - last >= 0.5:
+                    status(-1, f"IS6110 {count:,} записей")
+                    last = time.monotonic()
                 if e.name.startswith("."):
                     continue
                 links |= e.is_symlink()
@@ -167,7 +159,9 @@ def is6110(c):
     directories = [root] if root.is_dir() else []
     start = 0
     while directories:
-        groups = ordered_map(visit, directories, c.report_threads)
+        if len(directories) == 1:
+            status(-1, "поиск IS6110")
+        groups = ordered_map(visit, directories, c.scan_threads or c.report_threads)
         children = []
         end = min(start + 5, 20)
         for dirs, tables, links in progress(groups, len(directories), start, end, "поиск IS6110"):
@@ -179,8 +173,7 @@ def is6110(c):
 
 
 def kraken(c):
-    root = c.input_dir / "kraken2/combined"
-    paths = required(scan(root, ".all_samples.txt"), root)
+    paths = inputs(c, "kraken2/combined", ".all_samples.txt")
     status(20, "объединение Kraken")
     script("kraken_top_hits.py", "--input-list", manifest("kraken.list", paths), "-o", "kraken.top_hits.tsv")
 
@@ -218,7 +211,7 @@ def final(c):
            "-t", *tables, "--join", "left", "--str-cols", "Spol8,SpolBin", "-o", c.general / "FINAL_TABLE.xlsx")
 
 
-TASKS = {"samples": samples, "general": general, "profiler": profiler, "snp": snp, "is6110": is6110,
+TASKS = {"samples": samples, "fastp": fastp, "general": general, "profiler": profiler, "snp": snp, "is6110": is6110,
          "rd": rd, "tblg": tblg, "tbmix": tbmix, "filter": filter_mix, "spoligo": spoligo,
          "kraken": kraken, "final": final}
 
