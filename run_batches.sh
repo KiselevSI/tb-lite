@@ -38,7 +38,8 @@ usage() {
   --profile      Nextflow профиль: local, docker, singularity, conda (по умолчанию: conda)
   --outdir       Папка для результатов (по умолчанию: <текущая_директория>/results)
   --workdir      Рабочая директория Nextflow (по умолчанию: <текущая_директория>/work)
-  --resume-from  Начать с батча N (по умолчанию: 1)
+  --resume-from N       Начать с батча N (по умолчанию: 1)
+  --resume              Использовать готовые задачи финальной сводки (батчи не пропускает)
   --with-kraken  Включить Kraken/Bracken в батчах
   --kraken2_db   Путь к первой Kraken2 БД
   --kraken2_db_label    Лейбл первой Kraken2 БД
@@ -82,6 +83,7 @@ while [[ $# -gt 0 ]]; do
         --outdir)      OUTDIR="$2";      shift 2 ;;
         --workdir)     WORKDIR="$2";     shift 2 ;;
         --resume-from) RESUME_FROM="$2"; shift 2 ;;
+        --resume) REPORT_ARGS+=(--resume); shift ;;
         --with-kraken) WITH_KRAKEN=1;    shift ;;
         --kraken2_db)  KRAKEN2_DB="$2";  shift 2 ;;
         --kraken2_db_label) KRAKEN2_DB_LABEL="$2"; shift 2 ;;
@@ -502,7 +504,7 @@ merge_unsupported_layouts() {
 
 run_final_reports() {
     local cmd=(bash "${PIPELINE_DIR}/run_batch_reports.sh" --profile "$PROFILE"
-               --input-dir "$OUTDIR" --outdir "$OUTDIR/Reports"
+               --input-dir "$OUTDIR" --outdir "$OUTDIR/Reports" --samplesheet "$INPUT"
                --log-dir "$OUTDIR/batch_reports/logs" "${REPORT_ARGS[@]}")
     if (( WITH_KRAKEN )); then cmd+=(--with-kraken); fi
 
@@ -517,6 +519,7 @@ run_final_reports() {
     fi
     if (( exit_code )); then
         echo "Команда для повтора только отчётов:" >&2
+        if [[ " ${REPORT_ARGS[*]} " != *" --resume "* ]]; then cmd+=(--resume); fi
         printf '%q ' "${cmd[@]}" >&2
         echo >&2
     fi

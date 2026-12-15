@@ -9,7 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from report_io import ordered_map, progress, status
-from report_paths import discover
+from report_paths import discover, file_tag
+from report_resume import run_checked
 
 BIN = Path(__file__).resolve().parent
 ASSETS = BIN.parent / "assets"
@@ -39,7 +40,9 @@ def inputs(c, relative, suffix, *, nested=False, subdir="", start=0, end=20, thr
     root = c.input_dir / relative
     paths = discover(root, suffix, c.scan_threads or threads or c.report_threads,
                      nested=nested, subdir=subdir, standard=c.report_layout == "standard",
-                     index_dir=Path(c.log_dir) / "path-index", start=start, end=end)
+                     index_dir=Path(c.log_dir) / "path-index", start=start, end=end,
+                     sample_ids=c.ids if relative != "kraken2/combined" else None,
+                     signatures=c.signatures)
     return required(paths, root)
 
 
@@ -56,14 +59,14 @@ def restrict(source, column, output):
 
 
 def samples(c):
-    stats = inputs(c, "stats/bcftools", ".bcftools_stats.txt", end=90)
+    stats = c.paths
     status(95, "запись списка для сайта")
     manifest("stats.list", stats)
     manifest("passed_samples.txt", sorted(p.name.removesuffix(".bcftools_stats.txt") for p in stats))
 
 
 def fastp(c):
-    paths = inputs(c, "fastp", ".fastp.json", nested=True, end=90)
+    paths = c.paths
     status(95, "запись списка для Excel")
     ids = sorted(p.name.removesuffix(".fastp.json") for p in paths)
     manifest("all_samples.tsv", ["ID", *ids])
@@ -71,10 +74,8 @@ def fastp(c):
 
 def general(c):
     threads = c.general_threads
-    manifest("wgs.list", inputs(c, "stats/picard/wgs", ".CollectWgsMetrics.coverage_metrics",
-                                nested=True, end=10, threads=threads))
-    manifest("flagstat.list", inputs(c, "stats/samtools/flagstat", ".flagstat",
-                                     nested=True, start=10, threads=threads))
+    manifest("wgs.list", c.paths[0])
+    manifest("flagstat.list", c.paths[1])
     script("build_metrics_table.py", "--threads", threads, "--round", "--wgs-list", "wgs.list",
            "--bcftools-list", "stats.list", "--flagstat-list", "flagstat.list", "-o", GENERAL)
     status(95, "отбор для TB Platform")
@@ -87,17 +88,16 @@ def concat(c, paths, output):
 
 
 def rd(c):
-    paths = inputs(c, "rd", ".rd.tsv", nested=True)
-    concat(c, paths, c.platform / "rd.tsv")
+    concat(c, c.paths, c.platform / "rd.tsv")
 
 
 def tblg(c):
-    concat(c, inputs(c, "lineage", ".lg.tsv"), TBLG)
+    concat(c, c.paths, TBLG)
     shutil.copyfile(TBLG, c.platform / TBLG)
 
 
 def tbmix(c):
-    concat(c, inputs(c, "tb-mix", ".mix.tsv"), MIX)
+    concat(c, c.paths, MIX)
     status(95, "отбор для TB Platform")
     restrict(MIX, "Sample", c.platform / MIX)
 
@@ -112,7 +112,7 @@ def filter_mix(c):
 def spoligo(c):
     from build_spoligo_table import read_codes, build_tables
     root = c.input_dir / "spotyping"
-    paths = inputs(c, "spotyping", (".tsv", ".log"), nested=True)
+    paths = c.paths
     tables = required([p for p in paths if p.suffix == ".tsv"], root / "*/*.tsv")
     logs = required([p for p in paths if p.suffix == ".log"], root / "*/*.log")
     with Path(SPOL).open("w", encoding="utf-8") as out:
@@ -125,15 +125,14 @@ def spoligo(c):
 
 def profiler(c):
     from profiler_parser import write_batch_workbooks
-    paths = inputs(c, "tb-profiler/drug-resist", ".results.json", nested=True, subdir="results")
-    write_batch_workbooks(paths, ASSETS / "h37rv.gbk", c.profiler_jobs, c.platform, c.general)
+    write_batch_workbooks(c.paths, ASSETS / "h37rv.gbk", c.profiler_jobs, c.platform, c.general)
 
 
-def is6110(c):
-    from build_is6110_tables import TABLE_RE, REMOVED_RE, write_tables
+def is6110_inputs(c):
+    from build_is6110_tables import TABLE_RE, REMOVED_RE
 
     def visit(directory):
-        dirs, tables = [], []
+        dirs, tables, tags = [], [], []
         links = False
         # A single large directory can account for an entire level. Only
         # that one worker can publish counts without racing other workers.
@@ -151,7 +150,8 @@ def is6110(c):
                     dirs.append(e.path)
                 elif (TABLE_RE.fullmatch(e.name) or REMOVED_RE.fullmatch(e.name)) and e.is_file():
                     tables.append(Path(e.path))
-        return dirs, tables, links
+                    tags.append(file_tag(e.path, e.stat()))
+        return dirs, tables, links, tags
 
     root = c.input_dir / "is6110"
     paths = []
@@ -164,24 +164,42 @@ def is6110(c):
         groups = ordered_map(visit, directories, c.scan_threads or c.report_threads)
         children = []
         end = min(start + 5, 20)
-        for dirs, tables, links in progress(groups, len(directories), start, end, "поиск IS6110"):
+        for dirs, tables, links, tags in progress(groups, len(directories), start, end, "поиск IS6110"):
             children.extend(dirs)
             paths.extend(tables)
+            c.signatures.extend(tags)
             direct &= not links
         start, directories = end, children
+    return paths, direct
+
+
+def is6110(c):
+    from build_is6110_tables import write_tables
+    paths, direct = c.paths
     write_tables(paths, c.platform / "is6110", threads=c.report_threads, direct=direct)
 
 
 def kraken(c):
-    paths = inputs(c, "kraken2/combined", ".all_samples.txt")
     status(20, "объединение Kraken")
-    script("kraken_top_hits.py", "--input-list", manifest("kraken.list", paths), "-o", "kraken.top_hits.tsv")
+    script("kraken_top_hits.py", "--input-list", manifest("kraken.list", c.paths), "-o", "kraken.top_hits.tsv")
 
 
-def snp(c):
+def shard_inputs(c):
     shards = c.input_dir / "snp_db/shards"
-    output = c.platform / "snp"
-    names = {p.name for p in shards.iterdir() if p.is_file()} if shards.is_dir() else set()
+    names = set()
+    allowed = set(c.ids) if c.ids else None
+    if shards.is_dir():
+        with os.scandir(shards) as entries:
+            for entry in entries:
+                if not entry.is_file():
+                    continue
+                names.add(entry.name)
+                c.signatures.append(file_tag(entry.path, entry.stat()))
+                if allowed and entry.name.startswith("samples.") and entry.name.endswith(".txt"):
+                    with open(entry.path, encoding="utf-8") as handle:
+                        for line in handle:
+                            if line.strip() and line.strip() not in allowed:
+                                raise ValueError(f"--samplesheet не содержит {line.strip()}. Нужен полный список запуска.")
 
     def tags(prefix, suffix):
         return {name[len(prefix):-len(suffix)] for name in names
@@ -195,6 +213,12 @@ def snp(c):
         mismatch = sites ^ tags(prefix, suffix)
         if mismatch:
             raise ValueError(f"Неполный комплект шардов: проверьте sites и {prefix}{min(mismatch)}{suffix} в {shards}")
+    return shards
+
+
+def snp(c):
+    shards = c.paths
+    output = c.platform / "snp"
     os.environ["TBLITE_SORT_TMPDIR"] = str(Path.cwd())
     subprocess.run(["bash", BIN / "merge_snp_shards.sh", "--shard-dir", shards, "--out-dir", output,
                     "--threads", str(c.snp_threads), "--sort-mem", c.snp_sort_mem], check=True)
@@ -216,10 +240,47 @@ TASKS = {"samples": samples, "fastp": fastp, "general": general, "profiler": pro
          "kraken": kraken, "final": final}
 
 
+def prepare(c, key):
+    # Discovery and resume validation share the same metadata reads.
+    assets = {"profiler": "h37rv.gbk", "spoligo": "spoldb4/spoldb4_reference.tsv"}
+    if key in assets:
+        asset = ASSETS / assets[key]
+        c.signatures.append(file_tag(asset, asset.stat()))
+    if key == "general":
+        return (inputs(c, "stats/picard/wgs", ".CollectWgsMetrics.coverage_metrics",
+                       nested=True, end=10, threads=c.general_threads),
+                inputs(c, "stats/samtools/flagstat", ".flagstat",
+                       nested=True, start=10, threads=c.general_threads))
+    if key == "is6110":
+        return is6110_inputs(c)
+    if key == "snp":
+        return shard_inputs(c)
+    if key in ("filter", "final"):
+        return None  # Only depend on completed report tasks.
+    specs = {
+        "samples": ("stats/bcftools", ".bcftools_stats.txt", dict(end=90)),
+        "fastp": ("fastp", ".fastp.json", dict(nested=True, end=90)),
+        "rd": ("rd", ".rd.tsv", dict(nested=True)),
+        "tblg": ("lineage", ".lg.tsv", {}),
+        "tbmix": ("tb-mix", ".mix.tsv", {}),
+        "spoligo": ("spotyping", (".tsv", ".log"), dict(nested=True)),
+        "profiler": ("tb-profiler/drug-resist", ".results.json", dict(nested=True, subdir="results")),
+        "kraken": ("kraken2/combined", ".all_samples.txt", {}),
+    }
+    relative, suffix, options = specs[key]
+    return inputs(c, relative, suffix, **options)
+
+
 if __name__ == "__main__":
+    key = sys.argv[1]
     config = SimpleNamespace(**json.loads(Path("config.json").read_text()))
     config.input_dir = Path(config.input_dir)
     config.outdir = Path(config.outdir)
     config.platform = Path(config.stage) / "tb-platform"
     config.general = Path(config.stage) / "general"
-    TASKS[sys.argv[1]](config)
+    config.ids = None
+    if config.sheet_digest and key not in ("filter", "final", "kraken", "is6110"):
+        config.ids = Path("samplesheet.ids").read_text(encoding="utf-8").splitlines()
+    config.signatures = []
+    config.paths = prepare(config, key)
+    run_checked(config, key, TASKS[key])

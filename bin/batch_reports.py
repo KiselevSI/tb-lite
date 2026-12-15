@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +18,9 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from report_paths import read_samplesheet
+from report_resume import code_signature
 
 BIN = Path(__file__).resolve().parent
 
@@ -37,13 +42,15 @@ def parse_args(argv=None):
     )
     parser.add_argument("--check", action="store_true", help="проверить окружение без чтения результатов")
     parser.add_argument("--input-dir", default=argparse.SUPPRESS, help="каталог готовых данных батчей (чтение)")
+    parser.add_argument("--samplesheet", metavar="FILE", help="полный исходный список ID или CSV с именами образцов")
+    parser.add_argument("--resume", action="store_true", help="восстановить проверенные задачи из --outdir")
     parser.add_argument("--outdir", default=argparse.SUPPRESS, help="куда записать general/ и tb-platform/")
     parser.add_argument("--log-dir", default=argparse.SUPPRESS, help="каталог журналов (по умолчанию <outdir>/logs)")
     parser.add_argument("--report-tmpdir", default=argparse.SUPPRESS,
                         help="каталог для временных файлов (по умолчанию внутри --outdir)")
     parser.add_argument("--report-jobs", type=positive, default=3, help="одновременно работающих задач")
-    parser.add_argument("--report-layout", choices=("scan", "standard"), default="scan",
-                        help="scan ищет все файлы, standard строит пути по ID и кэширует списки каталогов")
+    parser.add_argument("--report-layout", choices=("scan", "standard"), default=argparse.SUPPRESS,
+                        help="scan ищет все файлы, standard строит пути по ID (по умолчанию с --samplesheet)")
     parser.add_argument("--scan-threads", type=positive,
                         help="потоки поиска на задачу (по умолчанию как для чтения этой задачи)")
     parser.add_argument("--report-threads", type=positive, default=4, help="потоки чтения на задачу")
@@ -53,6 +60,8 @@ def parse_args(argv=None):
     parser.add_argument("--snp-sort-mem", default="2G", help="начальный буфер на один вызов GNU sort, например 8G")
     parser.add_argument("--with-kraken", action="store_true", help="добавить готовые сводки Kraken")
     args = parser.parse_args(argv)
+    if not hasattr(args, "report_layout"):
+        args.report_layout = "standard" if args.samplesheet else "scan"
     if not args.check and not (getattr(args, "input_dir", "") and getattr(args, "outdir", "")):
         parser.error("укажите --input-dir и --outdir")
     if not re.fullmatch(r"[1-9][0-9]*[KMGT%]?", args.snp_sort_mem):
@@ -164,9 +173,11 @@ def stop_workers(tasks):
         t.state, t.detail = "отменено", ""
 
 
-def schedule(args, work, stage, logs, display):
+def schedule(args, work, stage, logs, display, lock_fd):
     tasks = plan(args.with_kraken)
-    (work / "config.json").write_text(json.dumps(dict(vars(args), stage=str(stage), log_dir=str(logs))))
+    config = dict(vars(args), stage=str(stage), log_dir=str(logs), code_signature=code_signature(),
+                  dependencies={key: t.needs for key, t in tasks.items()})
+    (work / "config.json").write_text(json.dumps(config))
     display.show(tasks)
     try:
         while True:
@@ -191,7 +202,8 @@ def schedule(args, work, stage, logs, display):
                         handle.seek(max(0, log.stat().st_size - 1600))
                         tail = handle.read().decode(errors="replace")
                     raise RuntimeError(f"{t.label} — см. {log}\n{tail}")
-                t.state, t.percent, t.detail = "готово", 100, ""
+                t.state, t.percent = "готово", 100
+                t.detail = "восстановлено" if (work / f"{key}.restored").exists() else ""
 
             for key, t in tasks.items():
                 if active >= args.report_jobs:
@@ -205,7 +217,7 @@ def schedule(args, work, stage, logs, display):
                 with (logs / f"{key}.log").open("w") as log:
                     t.process = subprocess.Popen(
                         [sys.executable, BIN / "batch_report_tasks.py", key], cwd=work, env=env,
-                        start_new_session=True, stdout=log, stderr=subprocess.STDOUT,
+                        start_new_session=True, stdout=log, stderr=subprocess.STDOUT, pass_fds=(lock_fd,),
                     )
                 t.started, t.state, t.detail = time.monotonic(), "идёт", "подготовка"
                 active += 1
@@ -224,7 +236,8 @@ def schedule(args, work, stage, logs, display):
         with (logs / "timings.tsv").open("w") as timing:
             print("task\tstatus\tseconds", file=timing)
             for key, task in tasks.items():
-                print(key, task.state, task.elapsed, sep="\t", file=timing)
+                state = task.detail if task.detail == "восстановлено" else task.state
+                print(key, state, task.elapsed, sep="\t", file=timing)
 
 
 def build(args):
@@ -251,6 +264,12 @@ def build(args):
           f"потоки чтения {args.report_threads}, general {args.general_threads} · "
           f"процессы JSON {args.profiler_jobs} · SNP {args.snp_threads}, sort {args.snp_sort_mem}", flush=True)
     print(f"Поиск {args.report_layout} · потоки на задачу {args.scan_threads or 'как при чтении'}", flush=True)
+    sheet = None
+    if args.samplesheet:
+        ids = read_samplesheet(args.samplesheet)
+        sheet = ("\n".join(ids) + "\n").encode()
+        print(f"Список образцов · {len(ids):,} уникальных ID · {args.samplesheet}", flush=True)
+    args.sheet_digest = hashlib.sha256(sheet).hexdigest() if sheet else None
     if args.check:
         return
     display = Display(sys.stderr)
@@ -271,12 +290,25 @@ def build(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError(f"Отчёты уже собираются в {out}") from None
+        checkpoints = out / ".batch-reports-resume"
+        if checkpoints.is_symlink():
+            raise RuntimeError(f"Каталог контрольных точек не может быть ссылкой: {checkpoints}")
+        checkpoints.mkdir(mode=0o700, exist_ok=True)
+        print(f"Контрольные точки: {checkpoints} · "
+              f"{'проверка и восстановление' if args.resume else 'новая сборка'}", flush=True)
         with tempfile.TemporaryDirectory(dir=scratch, prefix=".tb-lite-work-") as work, \
              tempfile.TemporaryDirectory(dir=out, prefix=".reports-") as stage:
             stage = Path(stage)
             (stage / "general").mkdir()
             (stage / "tb-platform").mkdir()
-            schedule(args, Path(work), stage, logs, display)
+            if sheet:
+                (Path(work) / "samplesheet.ids").write_bytes(sheet)
+            # Keep the output lock alive if the parent is killed mid-checkpoint.
+            try:
+                schedule(args, Path(work), stage, logs, display, lock.fileno())
+            except (OSError, RuntimeError, KeyboardInterrupt):
+                print("Для продолжения повторите команду сборки с --resume и тем же --outdir.", file=sys.stderr)
+                raise
             # Never replace the Reports tree: it contains unrelated and per-batch outputs.
             files = [(src, out / src.relative_to(stage))
                      for src in sorted(stage.rglob("*")) if src.is_file()]
@@ -296,5 +328,5 @@ if __name__ == "__main__":
         build(parse_args())
     except KeyboardInterrupt:
         sys.exit(130)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError, csv.Error) as exc:
         sys.exit(f"Ошибка сборки отчётов: {exc}")

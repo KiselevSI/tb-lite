@@ -5,6 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 profile=local
 input_dir=""
+samplesheet=""
 outdir=""
 log_dir=""
 check=0
@@ -14,6 +15,8 @@ while (($#)); do
     case "$1" in
         --profile) profile="${2:?Нужен профиль}"; shift 2 ;;
         --input-dir) input_dir="${2:?Нужен каталог с данными}"; shift 2 ;;
+        --samplesheet) samplesheet="${2:?Нужен файл образцов}"; shift 2 ;;
+        --samplesheet=*) samplesheet="${1#*=}"; : "${samplesheet:?Нужен файл образцов}"; shift ;;
         --outdir) outdir="${2:?Нужен outdir}"; shift 2 ;;
         --log-dir) log_dir="${2:?Нужен каталог журналов}"; shift 2 ;;
         --report-tmpdir) scratch="${2:?Нужен каталог для временных файлов}"; shift 2 ;;
@@ -33,6 +36,11 @@ report_directory() {
     printf '%s\n' "$path"
 }
 
+if [[ -n "$samplesheet" ]]; then
+    [[ -f "$samplesheet" && -r "$samplesheet" ]] || { echo "Недоступен --samplesheet: $samplesheet" >&2; exit 2; }
+    samplesheet="$(realpath -e -- "$samplesheet")"
+    options+=(--samplesheet "$samplesheet")
+fi
 if [[ -n "$scratch" ]]; then
     scratch="$(report_directory --report-tmpdir "$scratch")"
     [[ -d "$scratch" && -w "$scratch" ]] || { echo "Недоступен --report-tmpdir: $scratch" >&2; exit 2; }
@@ -60,6 +68,7 @@ fi
 mounts=()
 if [[ "$profile" == docker || "$profile" == singularity ]]; then
     mounts=("$root:$root:ro")
+    if [[ -n "$samplesheet" ]]; then mounts+=("$samplesheet:$samplesheet:ro"); fi
     if [[ -n "$scratch" && "$scratch" != "$outdir" ]]; then
         scratch="$(mktemp -d "$scratch/.tb-lite-mount.XXXXXXXX")"
         trap 'rmdir "$scratch" 2>/dev/null || true' EXIT

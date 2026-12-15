@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 import batch_report_tasks as jobs
 import batch_reports as reports
 import report_paths
+import report_resume
 from concat_tables import concatenate
 from report_io import ordered_map
 
@@ -32,6 +33,7 @@ class SchedulerTest(unittest.TestCase):
     def test_graph(self):
         for kraken in (True, False):
             tasks = reports.plan(kraken)
+            self.assertEqual(set(jobs.TASKS), set(report_resume.ARTIFACTS))
             self.assertEqual(set(tasks), set(jobs.TASKS) - (set() if kraken else {"kraken"}))
             self.assertEqual("kraken" in tasks["final"].needs, kraken)
             self.assertEqual(set(tasks["filter"].needs), {"tblg", "tbmix"})
@@ -116,7 +118,8 @@ class SchedulerTest(unittest.TestCase):
                 self.assertEqual(file.read_bytes(), (root / "direct" / file.name).read_bytes())
             with patch.object(jobs, "status"):
                 config = type("Config", (), dict(input_dir=root, platform=root / "empty",
-                                                  report_threads=1, scan_threads=None))
+                                                  report_threads=1, scan_threads=None, signatures=[]))
+                config.paths = jobs.prepare(config, "is6110")
                 jobs.is6110(config)
             self.assertIn("runs_selected\t0", (root / "empty/is6110/import_stats.tsv").read_text())
 
@@ -181,6 +184,39 @@ class PathDiscoveryTest(unittest.TestCase):
         with patch("sys.stdout", io.StringIO()):
             paths = report_paths.discover(self.root, suffix, 3, index_dir=self.index, **kwargs)
         return jobs.required(paths, self.root)
+
+    def test_samplesheet_text_csv_and_aliases(self):
+        sheet = self.root / "sample sheet"
+        put(sheet, "\ufeff# header, comment\n\n B \r\nA.1\nB\n")
+        with patch("sys.stderr", io.StringIO()) as err:
+            self.assertEqual(report_paths.read_samplesheet(sheet), ["A.1", "B"])
+        self.assertIn("повторных ID 1", err.getvalue())
+        for alias in ("sample", "Sample", "id", "ID"):
+            put(sheet, f'\ufefffastq_1,{alias},fastq_2\r\n"missing, file",B,\r\nmissing,A.1,absent\r\n')
+            self.assertEqual(report_paths.read_samplesheet(sheet), ["A.1", "B"])
+        self.assertEqual(reports.parse_args(["--check", "--samplesheet", str(sheet)]).report_layout, "standard")
+        self.assertEqual(reports.parse_args(["--check"]).report_layout, "scan")
+
+    def test_samplesheet_rejects_empty_or_unsafe_names(self):
+        sheet = self.root / "samples"
+        for content in ("# empty\n", "sample,fastq_1\n", "name,path\nA,file\n",
+                        "Sample,ID\nA,B\n", "ID,R1\n,abc\n", "A\n../bad", "/abs", "bad\tname"):
+            with self.subTest(content=content), self.assertRaisesRegex(ValueError, "--samplesheet"):
+                put(sheet, content)
+                report_paths.read_samplesheet(sheet)
+
+    def test_samplesheet_bypasses_top_level_listing_without_inventing_inputs(self):
+        for sample in ("B", "A.1"):
+            put(self.root / sample / (sample + ".txt"), "")
+            put(self.root / (sample + ".txt"), "")
+        ids = ["A.1", "B"]
+        with patch.object(os, "scandir", side_effect=AssertionError("unexpected listing")):
+            for nested in (True, False):
+                paths = self.discover(nested=nested, standard=True, sample_ids=ids)
+                self.assertEqual([p.name for p in paths], ["A.1.txt", "B.txt"])
+        for nested in (True, False):
+            paths = self.discover(nested=nested, standard=True, sample_ids=ids + ["absent"])
+            self.assertEqual([p.name for p in paths], ["A.1.txt", "B.txt"])
 
     def test_standard_avoids_sample_scans_and_reuses_root(self):
         for i in range(129):
@@ -261,7 +297,8 @@ class SyntheticReports(unittest.TestCase):
         self.general = self.out / "general"
         # Run the report writers with private dummy reference files.
         (self.root / "bin").mkdir()
-        for name in ("batch_reports.py", "batch_report_tasks.py", "report_io.py", "report_paths.py", "profiler_parser.py",
+        for name in ("batch_reports.py", "batch_report_tasks.py", "report_io.py", "report_paths.py", "report_resume.py",
+                     "profiler_parser.py",
                      "filter_tbmix.py", "filter_table_by_samples.py", "concat_tables.py", "build_spoligo_table.py",
                      "build_metrics_table.py", "build_is6110_tables.py", "build_final_table.py",
                      "kraken_top_hits.py", "merge_snp_shards.sh", "write_import_snp_sql.py"):
@@ -305,6 +342,81 @@ class SyntheticReports(unittest.TestCase):
              "--snp-sort-mem", "1M", *args],
             env=env, text=True, capture_output=True, timeout=60,
         )
+
+    def restored(self):
+        with (self.out / "logs/timings.tsv").open() as handle:
+            return {row["task"] for row in csv.DictReader(handle, delimiter="\t")
+                    if row["status"] == "восстановлено"}
+
+    def test_resume_after_failure_and_input_changes(self):
+        sheet = self.root / "original ids.txt"
+        put(sheet, "# original batch\nB\nabsent\nA\n")
+        counts = self.shards / "counts.batch_1.tsv"
+        original = counts.read_text()
+        counts.unlink()
+        put(self.platform / "general.tsv", "previous")
+        failed = self.collect("--samplesheet", sheet, "--report-jobs", "1")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("snp.log", failed.stderr)
+        self.assertIn("--resume", failed.stderr)
+        self.assertEqual((self.platform / "general.tsv").read_text(), "previous")
+        self.assertFalse((self.out / ".batch-reports-resume/snp.json").exists())
+        put(counts, original)
+        csv_sheet = self.root / "original ids.csv"
+        put(csv_sheet, "ID,R1,R2\nA,missing,\nB,absent,missing\nabsent,missing,\n")
+        flags = ("--samplesheet", csv_sheet, "--resume", "--report-jobs", "5")
+        resumed = self.collect(*flags)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(self.restored(), {"samples", "general", "fastp", "profiler"})
+        self.assertIn("восстановлено", resumed.stderr)
+        self.assertIn("MEAN_COVERAGE", (self.platform / "general.tsv").read_text())
+        self.assertEqual((self.platform / "general.tsv").read_text().count("\n"), 2)
+        import openpyxl
+        book = openpyxl.load_workbook(self.general / "FINAL_TABLE.xlsx")
+        self.assertEqual([row[0] for row in list(book.active.values)[2:]], ["A", "B"])
+        book.close()
+        repeated = self.collect(*flags)
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertEqual(self.restored(), set(reports.plan(False)))
+        # A same-size edit deep inside a sample folder must invalidate its consumers.
+        put(self.source / "stats/samtools/flagstat/A/A.flagstat", "mapped (60.0%)\n")
+        put(self.platform / "rd.tsv", "corrupted")
+        changed = self.collect(*flags)
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.assertEqual(set(reports.plan(False)) - self.restored(), {"general", "final", "rd"})
+        self.assertIn("60,00", (self.platform / "general.tsv").read_text())
+        self.assertIn("Sample\tvalue", (self.platform / "rd.tsv").read_text())
+
+    def test_resume_invalid_sheet_and_mismatched_shards(self):
+        sheet = self.root / "wrong.txt"
+        put(sheet, "A\nB\n")
+        put(self.shards / "samples.batch_1.txt", "A\nC\n")
+        put(self.platform / "general.tsv", "old")
+        result = self.collect("--samplesheet", sheet, "--resume", "--report-jobs", "5")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--samplesheet не содержит C", result.stderr)
+        self.assertEqual((self.platform / "general.tsv").read_text(), "old")
+        put(sheet, "../bad\n")
+        result = self.collect("--samplesheet", sheet, "--resume")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--samplesheet", result.stderr)
+
+    def test_resume_without_sheet_checks_dependencies_and_handles_broken_markers(self):
+        flags = ("--report-jobs", "5", "--resume")
+        first = self.collect(*flags)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.restored(), set())
+        cache = self.out / ".batch-reports-resume"
+        put(cache / "tblg.json", "{broken")
+        (cache / "fastp.0.data").unlink()
+        second = self.collect(*flags, "--with-kraken")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(set(reports.plan(True)) - self.restored(),
+                         {"fastp", "tblg", "filter", "kraken", "final"})
+        self.assertIn("восстановлено", second.stderr)
+        third = self.collect(*flags)
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertEqual(set(reports.plan(False)) - self.restored(), {"final"})
 
     def test_publish(self):
         import openpyxl
@@ -360,7 +472,7 @@ class SyntheticReports(unittest.TestCase):
         def snapshot():
             data = {}
             for path in self.out.rglob("*"):
-                if not path.is_file() or path.parent == self.out or self.out / "logs" in path.parents:
+                if not path.is_file() or not (self.general in path.parents or self.platform in path.parents):
                     continue
                 if path.suffix == ".xlsx":
                     workbook = openpyxl.load_workbook(path)
@@ -395,6 +507,12 @@ class SyntheticReports(unittest.TestCase):
             times = list(csv.DictReader(fh, delimiter="\t"))
         self.assertEqual({row["task"] for row in times}, set(reports.plan(False)))
         self.assertTrue(all(row["status"] == "готово" for row in times))
+        sheet = self.root / "original.csv"
+        put(sheet, "sample,fastq_1,fastq_2\nB,/missing,\nA,/absent,\nnot_published,/unused,\n")
+        from_sheet = self.collect("--samplesheet", sheet, "--resume", "--report-jobs", "5")
+        self.assertEqual(from_sheet.returncode, 0, from_sheet.stderr)
+        self.assertEqual(self.restored(), set())
+        self.assertEqual(snapshot(), reference)
 
     def test_batch_destination(self):
         self.out = self.source / "Reports"
