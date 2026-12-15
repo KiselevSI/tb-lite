@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 
-from report_io import status
+from report_io import excel_options, status
 
 
 # ----------------- кастомные настройки -----------------
@@ -440,7 +440,7 @@ def main():
 
     if a.out.lower().endswith(".xlsx"):
         status(50, "запись Excel")
-        with pd.ExcelWriter(a.out, engine="xlsxwriter") as writer:
+        with pd.ExcelWriter(a.out, engine="xlsxwriter", engine_kwargs={"options": excel_options()}) as writer:
             if has_dr:
                 data_start_row = 2
                 write_df.to_excel(writer, sheet_name="Data", startrow=data_start_row, index=False, header=False)

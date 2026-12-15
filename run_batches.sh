@@ -50,7 +50,7 @@ usage() {
   --profiler-jobs N     Процессы разбора JSON (2)
   --snp-threads N       Потоки sort и pigz (4)
   --snp-sort-mem SIZE   Буфер sort для SNP (2G)
-  --report-tmpdir DIR   Временный каталог отчётов (TMPDIR или /tmp)
+  --report-tmpdir DIR   Временный каталог отчётов (по умолчанию внутри <outdir>/Reports)
   --benchmark    Сохранить трассировку Nextflow и метрики производительности
                  в <outdir>/benchmark/ (время, CPU, память, образцов в час)
   --help         Показать справку
@@ -93,6 +93,9 @@ while [[ $# -gt 0 ]]; do
             REPORT_ARGS+=("$1" "$2"); shift 2 ;;
         --report-tmpdir)
             [[ -d ${2:-} && -w ${2:-} ]] || { echo "$1: нет доступного каталога" >&2; exit 2; }
+            case "$(cd -- "$2" && pwd -P)" in
+                /tmp|/tmp/*) echo "Уберите --report-tmpdir, чтобы использовать диск с отчётами" >&2; exit 2 ;;
+            esac
             REPORT_ARGS+=("$1" "$2"); shift 2 ;;
         --benchmark)   BENCHMARK=1;      shift ;;
         --help)        usage ;;

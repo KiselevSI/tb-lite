@@ -7,6 +7,11 @@ from itertools import islice
 from pathlib import Path
 
 
+def excel_options():
+    """Pin XlsxWriter to the report job directory even if tempfile would fall back."""
+    return {"tmpdir": os.getcwd()} if os.environ.get("TBLITE_REPORT_STATUS") else {}
+
+
 def ordered_map(func, items, threads):
     """Keep order without creating a Future for every file in the cohort."""
     if threads == 1:

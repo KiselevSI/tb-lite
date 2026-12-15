@@ -39,7 +39,8 @@ def parse_args(argv=None):
     parser.add_argument("--input-dir", default=argparse.SUPPRESS, help="каталог готовых данных батчей (чтение)")
     parser.add_argument("--outdir", default=argparse.SUPPRESS, help="куда записать general/ и tb-platform/")
     parser.add_argument("--log-dir", default=argparse.SUPPRESS, help="каталог журналов (по умолчанию <outdir>/logs)")
-    parser.add_argument("--report-tmpdir", default=tempfile.gettempdir(), help="временные файлы и сортировка")
+    parser.add_argument("--report-tmpdir", default=argparse.SUPPRESS,
+                        help="каталог для временных файлов (по умолчанию внутри --outdir)")
     parser.add_argument("--report-jobs", type=positive, default=3, help="одновременно работающих задач")
     parser.add_argument("--report-threads", type=positive, default=4, help="потоки чтения на задачу")
     parser.add_argument("--general-threads", type=positive, default=8, help="потоки чтения general")
@@ -181,7 +182,8 @@ def schedule(args, work, stage, logs):
                     break
                 if t.state != "очередь" or any(tasks[n].state != "готово" for n in t.needs):
                     continue
-                env = dict(os.environ, TMPDIR=str(work), TBLITE_REPORT_STATUS=str(work / f"{key}.status"),
+                env = dict(os.environ, TMPDIR=str(work), TEMP=str(work), TMP=str(work),
+                           TBLITE_REPORT_STATUS=str(work / f"{key}.status"),
                            OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", OMP_NUM_THREADS="1",
                            NUMEXPR_NUM_THREADS="1")
                 with (logs / f"{key}.log").open("w") as log:
@@ -211,11 +213,12 @@ def schedule(args, work, stage, logs):
 
 def build(args):
     if sys.version_info < (3, 10):
-        raise RuntimeError("Нужен Python 3.10 или новее")
-    args.report_tmpdir = str(Path(args.report_tmpdir).resolve(strict=True))
+        raise RuntimeError(f"{sys.executable}: нужен Python 3.10 или новее")
     missing = [m for m in ("pandas", "openpyxl", "xlsxwriter", "Bio") if not importlib.util.find_spec(m)]
     if missing:
-        raise RuntimeError(f"Нет модулей {', '.join(missing)}. Проверьте окружение отчётов или TB_LITE_REPORT_CONDA.")
+        raise RuntimeError(f"{sys.executable}: нет модулей {', '.join(missing)}. "
+                           "Укажите путь к готовой среде в TB_LITE_REPORT_CONDA. "
+                           "Список зависимостей: modules/local/reports/tb_platform_tables/environment.yml")
     commands = ("bash", "sort", "zcat", "gzip", "awk")
     missing = [exe for exe in commands if not shutil.which(exe)]
     if missing:
@@ -223,8 +226,11 @@ def build(args):
     for asset in ("h37rv.gbk", "spoldb4/spoldb4_reference.tsv"):
         if not (BIN.parent / "assets" / asset).is_file():
             raise RuntimeError(f"Нет файла assets/{asset}")
-    if not os.access(args.report_tmpdir, os.W_OK | os.X_OK):
-        raise RuntimeError(f"Нет доступа к каталогу {args.report_tmpdir}")
+    scratch = getattr(args, "report_tmpdir", None)
+    if scratch is not None:
+        scratch = Path(scratch).resolve(strict=True)
+        if scratch.is_relative_to("/tmp") or not scratch.is_dir() or not os.access(scratch, os.W_OK | os.X_OK):
+            raise RuntimeError(f"Нужен доступный каталог вне /tmp для временных файлов: {scratch}")
     print(f"TB-Lite · {sys.executable} · одновременно задач {args.report_jobs} · "
           f"потоки чтения {args.report_threads}, general {args.general_threads} · "
           f"процессы JSON {args.profiler_jobs} · SNP {args.snp_threads}, sort {args.snp_sort_mem}", flush=True)
@@ -234,17 +240,20 @@ def build(args):
     if not source.is_dir():
         raise RuntimeError(f"Нет каталога с данными {source}")
     out = Path(args.outdir).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    args.input_dir, args.outdir = str(source), str(out)
     logs = Path(getattr(args, "log_dir", out / "logs")).resolve()
+    if out.is_relative_to("/tmp") or logs.is_relative_to("/tmp"):
+        raise RuntimeError("Выберите каталоги отчётов и журналов за пределами /tmp")
+    out.mkdir(parents=True, exist_ok=True)
+    scratch = scratch or out
+    args.input_dir, args.outdir = str(source), str(out)
     logs.mkdir(parents=True, exist_ok=True)
-    print(f"Данные: {source}\nОтчёты: {out}", flush=True)
+    print(f"Данные: {source}\nОтчёты: {out}\nВременные файлы: {scratch}/.tb-lite-work-*", flush=True)
     with (out / ".batch-reports.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError(f"Отчёты уже собираются в {out}") from None
-        with tempfile.TemporaryDirectory(dir=args.report_tmpdir, prefix="tb-lite-") as work, \
+        with tempfile.TemporaryDirectory(dir=scratch, prefix=".tb-lite-work-") as work, \
              tempfile.TemporaryDirectory(dir=out, prefix=".reports-") as stage:
             stage = Path(stage)
             (stage / "general").mkdir()

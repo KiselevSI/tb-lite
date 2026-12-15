@@ -8,7 +8,7 @@ input_dir=""
 outdir=""
 log_dir=""
 check=0
-scratch="${TMPDIR:-/tmp}"
+scratch=""
 options=()
 while (($#)); do
     case "$1" in
@@ -23,11 +23,20 @@ while (($#)); do
     esac
 done
 
-if [[ ! -d "$scratch" ]]; then
-    echo "Нет каталога --report-tmpdir: $scratch" >&2
-    exit 2
+report_directory() {
+    local path
+    path="$(realpath -m -- "$2")" || return 2
+    if [[ "$path" == /tmp || "$path" == /tmp/* ]]; then
+        echo "$1: каталог /tmp запрещён. Для временных файлов внутри --outdir уберите --report-tmpdir." >&2
+        return 2
+    fi
+    printf '%s\n' "$path"
+}
+
+if [[ -n "$scratch" ]]; then
+    scratch="$(report_directory --report-tmpdir "$scratch")"
+    [[ -d "$scratch" && -w "$scratch" ]] || { echo "Недоступен --report-tmpdir: $scratch" >&2; exit 2; }
 fi
-scratch="$(cd "$scratch" && pwd -P)"
 if (( ! check )); then
     if [[ -z "$input_dir" || -z "$outdir" ]]; then
         echo "Нужны оба пути: --input-dir <готовые данные> --outdir <каталог отчётов>" >&2
@@ -38,48 +47,84 @@ if (( ! check )); then
         exit 2
     fi
     input_dir="$(cd "$input_dir" && pwd -P)"
+    outdir="$(report_directory --outdir "$outdir")"
     mkdir -p -- "$outdir"
-    outdir="$(cd "$outdir" && pwd -P)"
+    scratch="${scratch:-$outdir}"
     options+=(--input-dir "$input_dir" --outdir "$outdir")
     if [[ -n "$log_dir" ]]; then
+        log_dir="$(report_directory --log-dir "$log_dir")"
         mkdir -p -- "$log_dir"
-        log_dir="$(cd "$log_dir" && pwd -P)"
         options+=(--log-dir "$log_dir")
     fi
 fi
 mounts=()
 if [[ "$profile" == docker || "$profile" == singularity ]]; then
-    # Give the container its own scratch directory, never the entire host /tmp.
-    scratch="$(mktemp -d "$scratch/tb-lite-mount.XXXXXXXX")"
-    trap 'rmdir "$scratch" 2>/dev/null || true' EXIT
-    mounts=("$root:$root:ro" "$scratch:$scratch")
+    mounts=("$root:$root:ro")
+    if [[ -n "$scratch" && "$scratch" != "$outdir" ]]; then
+        scratch="$(mktemp -d "$scratch/.tb-lite-mount.XXXXXXXX")"
+        trap 'rmdir "$scratch" 2>/dev/null || true' EXIT
+        mounts+=("$scratch:$scratch")
+    fi
     if (( ! check )); then
         if [[ "$input_dir" != "$outdir" ]]; then mounts+=("$input_dir:$input_dir:ro"); fi
         mounts+=("$outdir:$outdir")
         if [[ -n "$log_dir" && "$log_dir" != "$outdir" ]]; then mounts+=("$log_dir:$log_dir"); fi
     fi
 fi
-reports=("$root/bin/batch_reports.py" --report-tmpdir "$scratch" "${options[@]}")
+if [[ -n "$scratch" ]]; then
+    export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
+    options+=(--report-tmpdir "$scratch")
+fi
+reports=("$root/bin/batch_reports.py" "${options[@]}")
+
+# A Nextflow cache can be relocated, or have no original YAML path in its history.
+# Check the actual interpreter before selecting a cached report environment.
+find_report_conda() {
+    local cache="${NXF_CONDA_CACHEDIR:-$HOME/.nextflow_conda_cache/tb-lite}"
+    local prefix meta
+    local -a candidates=("$HOME/miniconda3/envs/tb-lite-reports" "$cache"/env-*)
+    if [[ -r "$HOME/.conda/environments.txt" ]]; then
+        while IFS= read -r prefix; do
+            [[ "$prefix" == /* ]] && candidates+=("$prefix")
+        done < "$HOME/.conda/environments.txt"
+    fi
+    declare -A seen=()
+    for prefix in "${candidates[@]}"; do
+        [[ -x "$prefix/bin/python" && -z "${seen[$prefix]:-}" ]] || continue
+        seen[$prefix]=1
+        meta="$prefix/conda-meta"
+        if [[ "${prefix##*/}" != tb-lite-reports ]] &&
+           ! grep -Eq '/reports/(tb_platform_tables|final_table)/environment.yml' "$meta/history" 2>/dev/null; then
+            # Only consider other Nextflow cache entries with all dependencies.
+            [[ "${prefix##*/}" == env-* ]] || continue
+            compgen -G "$meta/pandas-*.json" >/dev/null &&
+                compgen -G "$meta/biopython-*.json" >/dev/null &&
+                compgen -G "$meta/openpyxl-*.json" >/dev/null &&
+                compgen -G "$meta/xlsxwriter-*.json" >/dev/null || continue
+        fi
+        if "$prefix/bin/python" -c 'import sys, pandas, openpyxl, xlsxwriter, Bio; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+            printf '%s\n' "$prefix"
+            return
+        fi
+    done
+    return 1
+}
+
 case "$profile" in
     local)
         exec python3 "${reports[@]}" ;;
     conda)
-        # Повторно используем среду процесса TB_PLATFORM_TABLES, если она уже создана.
         prefix="${TB_LITE_REPORT_CONDA:-}"
-        if [[ -z "$prefix" ]]; then
-            cache="${NXF_CONDA_CACHEDIR:-$HOME/.nextflow_conda_cache/tb-lite}"
-            for history in "$cache"/env-*/conda-meta/history; do
-                if [[ -f "$history" ]] && grep -Fq '/reports/tb_platform_tables/environment.yml' "$history"; then
-                    prefix="${history%/conda-meta/history}"
-                    break
-                fi
-            done
+        if [[ -z "$prefix" ]] && ! prefix="$(find_report_conda)"; then
+            echo "Среда отчётов Conda не найдена. Проверяю текущий python3 из PATH." >&2
+            exec python3 "${reports[@]}"
         fi
-        if [[ -n "$prefix" ]]; then
-            export PATH="$prefix/bin:$PATH"
-            exec "$prefix/bin/python" "${reports[@]}"
+        if [[ ! -x "$prefix/bin/python" ]]; then
+            echo "Проверьте TB_LITE_REPORT_CONDA: не найден $prefix/bin/python" >&2
+            exit 2
         fi
-        exec python3 "${reports[@]}" ;;
+        export PATH="$prefix/bin:$PATH"
+        exec "$prefix/bin/python" "${reports[@]}" ;;
     docker)
         tty=()
         if [[ -t 2 ]]; then tty=(-t); fi

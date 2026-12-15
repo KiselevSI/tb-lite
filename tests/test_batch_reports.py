@@ -103,11 +103,41 @@ class SchedulerTest(unittest.TestCase):
                     self.assertIn("--input-dir", result.stderr)
                     self.assertFalse(dest.exists())
 
+    def test_explicit_system_tmp_is_rejected(self):
+        result = subprocess.run(["bash", ROOT / "run_batch_reports.sh", "--check",
+                                 "--report-tmpdir", "/tmp/."], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--report-tmpdir", result.stderr)
+
+    def test_conda_registry_and_stale_cache(self):
+        with tempfile.TemporaryDirectory(dir=Path.home()) as d:
+            home = Path(d)
+            cache = home / "cache"
+            stale = cache / "env-old"
+            selected = home / "other disk/env-current"
+            put(stale / "conda-meta/history", "/reports/tb_platform_tables/environment.yml")
+            put(stale / "bin/python", "#!/bin/sh\nexit 1\n")
+            (stale / "bin/python").chmod(0o755)
+            put(home / ".conda/environments.txt", f"{selected}\n")
+            for package in ("pandas", "openpyxl", "xlsxwriter", "biopython"):
+                put(selected / f"conda-meta/{package}-1.json", "{}")
+            put(selected / "bin/python", '#!/bin/sh\necho "registry python"\n')
+            (selected / "bin/python").chmod(0o755)
+            env = dict(os.environ, HOME=d, NXF_CONDA_CACHEDIR=str(cache), TB_LITE_REPORT_CONDA="")
+            cmd = ["bash", ROOT / "run_batch_reports.sh", "--profile", "conda", "--check"]
+            result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "registry python")
+            env["TB_LITE_REPORT_CONDA"] = str(home / "missing")
+            result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("TB_LITE_REPORT_CONDA", result.stderr)
+
 
 @unittest.skipUnless(HAS_EXCEL, "requires the report Python environment")
 class SyntheticReports(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="tb lite ")
+        temp = tempfile.TemporaryDirectory(prefix=".tb lite ", dir=Path.home())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.source = self.root / "batch data"
@@ -153,10 +183,11 @@ class SyntheticReports(unittest.TestCase):
         put(self.source / "is6110/test/A/A__REF_table.txt", "header\n")
 
     def collect(self, *args):
-        env = dict(os.environ, PATH=str(Path(sys.executable).parent) + ":" + os.environ["PATH"])
+        env = dict(os.environ, PATH=str(Path(sys.executable).parent) + ":" + os.environ["PATH"],
+                   TMPDIR="/tmp", TEMP="/tmp", TMP="/tmp")
         return subprocess.run(
             ["bash", self.root / "run_batch_reports.sh", "--input-dir", self.source, "--outdir", self.out,
-             "--report-tmpdir", self.root, "--snp-sort-mem", "1M", *args],
+             "--snp-sort-mem", "1M", *args],
             env=env, text=True, capture_output=True, timeout=60,
         )
 
@@ -169,6 +200,8 @@ class SyntheticReports(unittest.TestCase):
         self.assertFalse(self.out.exists())
         result = self.collect("--report-jobs", "3", "--general-threads", "2", "--with-kraken")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{self.out}/.tb-lite-work-", result.stdout)
+        self.assertFalse(list(self.out.glob(".tb-lite-work-*")))
         self.assertIn("100%", result.stderr)
         self.assertNotIn("\033", result.stderr)
         self.assertEqual(source_snapshot(), original_files)
@@ -224,9 +257,12 @@ class SyntheticReports(unittest.TestCase):
                 data[path.relative_to(self.out)] = content
             return data
 
-        serial = self.collect("--report-jobs", "1", "--report-threads", "1", "--general-threads", "1",
+        serial = self.collect("--report-tmpdir", self.root,
+                              "--report-jobs", "1", "--report-threads", "1", "--general-threads", "1",
                               "--profiler-jobs", "1", "--snp-threads", "1")
         self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertIn(f"{self.root}/.tb-lite-work-", serial.stdout)
+        self.assertFalse(list(self.root.glob(".tb-lite-work-*")))
         reference = snapshot()
         self.assertEqual(len(reference), 28)
         parallel = self.collect("--report-jobs", "4", "--report-threads", "2")
@@ -258,4 +294,4 @@ class SyntheticReports(unittest.TestCase):
         self.assertEqual((self.platform / "general.tsv").read_text(), "previous")
         self.assertFalse((self.platform / "snp").exists())
         self.assertFalse(list(self.out.glob(".reports-*")))
-        self.assertFalse(list(self.root.glob("tb-lite-*")))
+        self.assertFalse(list(self.out.glob(".tb-lite-work-*")))

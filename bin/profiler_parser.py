@@ -18,7 +18,7 @@ from typing import Dict, Any, List, Tuple, Optional, Iterable
 import pandas as pd
 import xlsxwriter
 
-from report_io import progress, status
+from report_io import excel_options, progress, status
 
 # ─────────── constant data ──────────────────────────────────────────────── #
 DRUGS = [
@@ -639,7 +639,7 @@ class SummaryWorkbookWriter:
     def __init__(self, out_path: Path, flat_header: bool, *, streaming=False) -> None:
         self.out_path = out_path
         self.flat_header = flat_header
-        self.workbook = xlsxwriter.Workbook(str(out_path), {"constant_memory": streaming})
+        self.workbook = xlsxwriter.Workbook(str(out_path), {"constant_memory": streaming, **excel_options()})
         self.ws = self.workbook.add_worksheet("TB-Summary")
 
         self.hdr_fmt = self.workbook.add_format({"bold": True, "align": "center", "valign": "vcenter", "border": 1})
