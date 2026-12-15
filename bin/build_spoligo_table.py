@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from report_io import ordered_map, progress, status
+
 N_SPACERS = 43
 
 # Индекс колонки в строке лога: 0 = Spacer, 1 = Error-free, 2 = 1-error-tolerant, 3 = Code
@@ -174,42 +176,54 @@ def read_spoldb4(path: Path) -> Dict[str, Dict[str, str]]:
     return reference
 
 
-def read_codes(paths: List[Path]) -> Dict[str, Dict[str, str]]:
+def read_codes(paths: List[Path], threads=1, combined=None) -> Dict[str, Dict[str, str]]:
     """Прочитать per-sample таблицы SpoTyping (без шапки): Sample, SpolBin, Spol8."""
     codes: Dict[str, Dict[str, str]] = {}
-    for path in paths:
+
+    def read(path):
         with path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
-            for row in csv.reader(handle, delimiter="\t"):
-                if len(row) < 3 or not row[0].strip():
-                    continue
-                codes[row[0].strip()] = {
-                    "spol_bin": row[1].strip(),
-                    "spol8": row[2].strip(),
-                }
+            return handle.readlines()
+
+    contents = ordered_map(read, paths, threads)
+    for lines in progress(contents, len(paths), 20, 48, "SpoTyping"):
+        if combined is not None:
+            combined.writelines(line.replace("\r\n", "\n").replace("\r", "\n") for line in lines)
+        for row in csv.reader(lines, delimiter="\t"):
+            if len(row) < 3 or not row[0].strip():
+                continue
+            codes[row[0].strip()] = {
+                "spol_bin": row[1].strip(),
+                "spol8": row[2].strip(),
+            }
     return codes
 
 
 def main() -> None:
     args = parse_args()
-    count_idx = COUNT_COLUMN[args.count]
-
     codes = read_codes(read_input_list(Path(args.spoligo_list)))
-    spoldb4 = read_spoldb4(Path(args.spoldb4))
+    build_tables(codes, read_input_list(Path(args.log_list)), args.spoldb4, args.count,
+                 args.spacers_output, args.full_output)
+
+
+def build_tables(codes, paths, reference, count, spacers_output, full_output, threads=1):
+    count_idx = COUNT_COLUMN[count]
+    spoldb4 = read_spoldb4(Path(reference))
 
     logs: Dict[str, LogRecord] = {}
-    for path in read_input_list(Path(args.log_list)):
-        parsed = parse_log(path, count_idx)
+    records = ordered_map(lambda path: parse_log(path, count_idx), paths, threads)
+    for path, parsed in progress(zip(paths, records), len(paths), 48, 90, "логи"):
         if parsed is not None:
             logs[sample_id_from_log(path)] = parsed
 
-    spacers_path = Path(args.spacers_output)
+    status(90, "запись таблиц")
+    spacers_path = Path(spacers_output)
     with spacers_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(["sample_id"] + [f"spacer{i}" for i in range(1, N_SPACERS + 1)])
         for sample_id in sorted(logs):
             writer.writerow([sample_id] + logs[sample_id].counts)
 
-    full_path = Path(args.full_output)
+    full_path = Path(full_output)
     with full_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(FULL_COLUMNS)

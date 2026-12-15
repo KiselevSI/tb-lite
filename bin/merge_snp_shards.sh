@@ -27,8 +27,15 @@ if [[ -z "$SHARD_DIR" || -z "$OUT_DIR" ]]; then
 fi
 
 mkdir -p "$OUT_DIR"
-WORK_TMP="$(mktemp -d "${OUT_DIR}/merge_tmp.XXXXXX")"
+WORK_TMP="$(mktemp -d "${TBLITE_SORT_TMPDIR:-$OUT_DIR}/merge_tmp.XXXXXX")"
 trap 'rm -rf "$WORK_TMP"' EXIT
+
+report_status() {
+    if [[ -n "${TBLITE_REPORT_STATUS:-}" ]]; then
+        printf '%s\t%s' "$1" "$2" > "$TBLITE_REPORT_STATUS.tmp"
+        mv "$TBLITE_REPORT_STATUS.tmp" "$TBLITE_REPORT_STATUS"
+    fi
+}
 
 if command -v pigz >/dev/null 2>&1; then
     compress() { pigz -p "$THREADS"; }
@@ -53,12 +60,27 @@ if (( ${#site_shards[@]} == 0 )); then
     exit 1
 fi
 
+read_shards() {
+    local label="$1" start="$2" end="$3" part done=0
+    shift 3
+    if [[ -z "${TBLITE_REPORT_STATUS:-}" ]]; then
+        zcat "$@"
+        return
+    fi
+    for part in "$@"; do
+        report_status "$((start + (end - start) * done / $#))" "$label $((done + 1))/$#"
+        zcat "$part" || return 1
+        done=$((done + 1))
+    done
+    report_status "$end" "$label, завершение"
+}
+
 # snp_sites: одна строка на site_key, побеждает максимальный QUAL — та же
 # семантика, что была при первичной заливке прода. Поле 6 — qual, пустое
 # значение считаем минимально возможным.
 {
     printf '%s\n' "$SITES_HEADER"
-    zcat "${site_shards[@]}" \
+    read_shards "сортировка SNP" 5 45 "${site_shards[@]}" \
         | LC_ALL=C sort -t $'\t' -k1,1 -S "$SORT_MEM" --parallel="$THREADS" -T "$WORK_TMP" \
         | awk -F'\t' -v OFS='\t' '
             function q(v) { return (v == "" ? -1e308 : v + 0) }
@@ -69,13 +91,15 @@ fi
           '
 } > "$WORK_TMP/snp_sites.tsv"
 
+report_status 55 "упаковка snp_sites"
 sites_rows=$(( $(wc -l < "$WORK_TMP/snp_sites.tsv") - 1 ))
 compress < "$WORK_TMP/snp_sites.tsv" > "$OUT_DIR/snp_sites.tsv.gz"
 
-{ printf '%s\n' "$ALLELES_HEADER"; zcat "${allele_shards[@]}"; } | compress > "$OUT_DIR/sample_snp_alleles.tsv.gz"
-{ printf '%s\n' "$VCF_HEADER";     zcat "${vcf_shards[@]}";    } | compress > "$OUT_DIR/vcf_table.tsv.gz"
+{ printf '%s\n' "$ALLELES_HEADER"; read_shards "аллели" 65 84 "${allele_shards[@]}"; } | compress > "$OUT_DIR/sample_snp_alleles.tsv.gz"
+{ printf '%s\n' "$VCF_HEADER";     read_shards "vcf_table" 85 94 "${vcf_shards[@]}";    } | compress > "$OUT_DIR/vcf_table.tsv.gz"
 
-cat "${sample_files[@]}" | LC_ALL=C sort -u > "$OUT_DIR/samples.txt"
+report_status 95 "список образцов и манифест"
+cat "${sample_files[@]}" | LC_ALL=C sort -u --parallel="$THREADS" -S "$SORT_MEM" -T "$WORK_TMP" > "$OUT_DIR/samples.txt"
 
 # Счётчики берём из counts.*.tsv шардов, чтобы не разжимать итоговые файлы ещё раз.
 sum_metric() {

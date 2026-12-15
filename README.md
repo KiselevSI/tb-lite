@@ -140,7 +140,10 @@ nextflow run main.nf -profile docker \
 
 Для сотен и тысяч образцов. `run_batches.sh` делит вход на батчи, прогоняет
 их по очереди в один общий `outdir`, после каждого успешного батча чистит
-`work/` и в конце собирает общие отчёты.
+`work/` и в конце вызывает `run_batch_reports.sh`. Общие отчёты собираются
+непосредственно из файлов в `outdir`, без второго запуска Nextflow.
+Перед длинным прогоном можно проверить окружение финальной сборки
+командой `./run_batch_reports.sh --profile docker --check` с выбранным профилем.
 
 ```bash
 ./run_batches.sh \
@@ -165,6 +168,25 @@ nextflow run main.nf -profile docker \
 | `--with-kraken`, `--kraken2_db*` | выкл. | Kraken, как в режиме 3 |
 | `--benchmark` | выкл. | Трассировка Nextflow и сводка производительности в `<outdir>/benchmark/` |
 
+Ресурсы финальной сборки задаются отдельно. Эти параметры принимают оба
+скрипта, `run_batches.sh` и `run_batch_reports.sh`.
+
+| Опция | По умолчанию | Назначение |
+|---|---|---|
+| `--report-jobs` | `3` | Сколько задач сводки можно выполнять одновременно |
+| `--general-threads` | `8` | Потоки чтения метрик для general |
+| `--report-threads` | `4` | Потоки поиска и чтения файлов на одну из остальных задач |
+| `--profiler-jobs` | `2` | Процессы разбора JSON для трёх книг TB-Profiler |
+| `--snp-threads` | `4` | Потоки GNU sort и pigz, если он установлен |
+| `--snp-sort-mem` | `2G` | Буфер сортировки SNP |
+| `--report-tmpdir` | `$TMPDIR` или `/tmp` | Существующий каталог для временных TSV, Excel и сортировки |
+
+Лимиты действуют на отдельные задачи. Например, при `--report-jobs 2`
+и `--general-threads 8` вместе с восемью читателями general может работать
+ещё одна задача со своими потоками. `--snp-sort-mem` ограничивает только
+буфер sort. Для NFS имеет смысл указать локальный диск узла в `--report-tmpdir`
+и сравнить время задач в `batch_reports/logs/timings.tsv`.
+
 Разбивка сохраняется в `./.batches/`, журнал батчей — в `./batches.log`
 (оба в текущем каталоге). Если батч упал, скрипт печатает готовую команду
 с `--resume-from` для продолжения, а `work/` не трогает.
@@ -180,10 +202,50 @@ CPU-часы и пиковая память на образец, время по
 
 ### 5. Сборка отчётов по готовому каталогу
 
-`batch_reports.nf` не запускает анализ, а собирает отчёты из того, что уже
-лежит в `outdir`. `run_batches.sh` вызывает его сам. Вручную он нужен, чтобы
-пересобрать отчёты или получить SNP-таблицы для TB Platform после обычного
-запуска.
+Для отдельной сборки `run_batch_reports.sh` нужны два пути.
+
+- `--input-dir` указывает на каталог готовых данных, в котором находятся
+  `fastp/`, `stats/`, `snp_db/` и остальные результаты батчей.
+- `--outdir` задаёт каталог отчётов. Скрипт создаёт его при необходимости
+  и пишет `general/` и `tb-platform/` прямо в него.
+
+В примере новые отчёты появятся в `/data/Reports_new/`, а старые
+в `/data/results_batches/Reports/` останутся на месте. При включённом
+Kraken добавьте `--with-kraken`.
+
+```bash
+./run_batch_reports.sh --profile conda --check
+
+./run_batch_reports.sh --profile conda \
+  --input-dir /data/results_batches --outdir /data/Reports_new \
+  --report-jobs 3 --general-threads 8 --report-threads 4 \
+  --profiler-jobs 2 --snp-threads 4 --snp-sort-mem 2G
+```
+
+В терминале видны все задачи, очередь, проценты и прошедшее время.
+Процент учитывает число обработанных файлов или шардов и этапы записи.
+Галочка появляется после успешного завершения задачи. В перенаправленном
+выводе остаются строки без ANSI-кодов. Журналы пишутся в `<outdir>/logs/`,
+другой путь задаётся через `--log-dir`. Публикация начинается после успеха
+всех задач. Повторный запуск с тем же `--outdir` заменяет одноимённые отчёты.
+Списки отбраковки объединяет только `run_batches.sh`.
+
+Скрипт использует уже установленное окружение с Python 3.10 или новее. `--check` проверяет наличие
+зависимостей и доступ к временному каталогу без чтения данных запуска.
+
+- `local` (по умолчанию при отдельном запуске) использует `python3` с
+  pandas, openpyxl, XlsxWriter и Biopython, Bash, GNU sort, awk и gzip.
+- `conda` (по умолчанию через `run_batches.sh`) ищет среду
+  `modules/local/reports/tb_platform_tables/environment.yml` в кэше
+  Nextflow. Если среда не найдена, используется текущий `python3`. Переменная
+  `TB_LITE_REPORT_CONDA` задаёт путь к готовой среде явно.
+- `docker` запускает локальный образ `tb-lite/tb-platform-tables:1.1`.
+- `singularity` использует Apptainer или Singularity и готовый
+  `containers/tb_platform_tables.sif`. Другой путь можно задать
+  через `TB_LITE_REPORT_SIF`.
+
+Для сборки нужны готовые шарды `snp_db/shards/`. Для старых каталогов
+без шардов или ручной сборки с MultiQC сохранён отдельный вход Nextflow.
 
 ```bash
 # Все отчёты + SNP-таблицы
@@ -193,7 +255,7 @@ nextflow run batch_reports.nf -profile docker --outdir /data/results_batches
 nextflow run batch_reports.nf -entry SNP_DB_ONLY -profile docker --outdir /data/results
 ```
 
-Полная сборка падает, если в `outdir` нет хотя бы одного из ожидаемых типов
+Полная сборка через `batch_reports.nf` падает, если в `outdir` нет хотя бы одного из ожидаемых типов
 файлов (например, `fastqc/` при запуске с `--skip_qc`). В таком случае
 используйте `-entry SNP_DB_ONLY`. Для Kraken передайте те же `--kraken2_db*`,
 иначе добавьте `--skip_kraken`.
@@ -283,15 +345,17 @@ BAM-файлы не сохраняются.
 | `Reports/tb-platform/snp/` | Готовые SNP-таблицы и `import_snp.sql` для TB Platform |
 | `Reports/general/bad_reads_*.txt` | Объединённые списки отбракованных |
 | `batch_reports/filter/` | Те же списки отбракованных по каждому батчу |
+| `batch_reports/logs/` | Журналы задач и `timings.tsv` с длительностью в секундах |
 | `benchmark/` | Только с `--benchmark`: trace/report/timeline по батчам и сводка производительности |
 
 В batch-режиме **не строятся** MultiQC и когортная SNP-матрица. Матрицу
 при необходимости строят отдельно (режим 7) по `vcf/`.
 
-### Режим 5 (`batch_reports.nf`)
+### Режим 5 (`run_batch_reports.sh` или `batch_reports.nf`)
 
-Всё из `Reports/` как в batch-режиме. С `-entry SNP_DB_ONLY` — только
-`Reports/tb-platform/snp/`.
+`run_batch_reports.sh` пишет таблицы в `<outdir>/general/` и
+`<outdir>/tb-platform/`. Вход Nextflow `batch_reports.nf` сохраняет их в
+`<outdir>/Reports/`. С `-entry SNP_DB_ONLY` он создаёт только `Reports/tb-platform/snp/`.
 
 ### Режим 6 (аннотация VCF)
 

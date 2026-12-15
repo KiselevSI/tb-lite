@@ -1,0 +1,261 @@
+"""Small synthetic report fixtures only. No Nextflow runs or published cohort inputs."""
+import csv
+import gzip
+import importlib.util
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bin"))
+import batch_report_tasks as jobs
+import batch_reports as reports
+from concat_tables import concatenate
+from report_io import ordered_map
+
+HAS_EXCEL = all(importlib.util.find_spec(m) for m in ("pandas", "openpyxl", "xlsxwriter", "Bio"))
+
+
+def put(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class SchedulerTest(unittest.TestCase):
+    def test_graph(self):
+        for kraken in (True, False):
+            tasks = reports.plan(kraken)
+            self.assertEqual(set(tasks), set(jobs.TASKS) - (set() if kraken else {"kraken"}))
+            self.assertEqual("kraken" in tasks["final"].needs, kraken)
+            self.assertEqual(set(tasks["filter"].needs), {"tblg", "tbmix"})
+            self.assertIn("samples", tasks["general"].needs)
+            self.assertIn("samples", tasks["tbmix"].needs)
+
+    def test_progress(self):
+        tasks = reports.plan(False)
+        t = tasks["general"]
+        t.state, t.percent = "идёт", 41
+        tasks["samples"].state = "готово"
+        with patch.dict(os.environ, TERM="xterm"):
+            stream = io.StringIO()
+            stream.isatty = lambda: True
+            display = reports.Display(stream)
+            display.show(tasks)
+            display.show(tasks)
+            for label in ("41%", "очередь", "идёт", "✓", "FINAL_TABLE.xlsx", "░", "\033[2K"):
+                self.assertIn(label, stream.getvalue())
+        stream = io.StringIO()
+        display = reports.Display(stream)
+        display.show(tasks)
+        display.show(tasks)
+        self.assertNotIn("\033", stream.getvalue())
+        self.assertEqual(len(stream.getvalue().splitlines()), len(tasks))
+
+    def test_parallel_reading(self):
+        self.assertEqual(list(ordered_map(str, iter(range(50)), 3)), list(map(str, range(50))))
+        with tempfile.TemporaryDirectory() as d:
+            paths = [Path(d) / str(i) for i in range(4)]
+            for path, text in zip(paths, ("", "a\tb\r\n1\t2\r\n", "a\tb\n", "a\tb\n3\t4\n")):
+                put(path, text)
+            for threads in (1, 3):
+                dest = Path(d) / "out.tsv"
+                concatenate(paths, dest, keep_header=True, threads=threads)
+                self.assertEqual(dest.read_bytes(), b"a\tb\n1\t2\n3\t4\n")
+
+    def test_is6110(self):
+        from build_is6110_tables import write_tables
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            inputs = [root / "r" / ("A__REF_table" + ext) for ext in (".txt", "")]
+            for path in inputs:
+                put(path, "header\n")
+            write_tables(inputs, root / "legacy")
+            write_tables(inputs, root / "direct", direct=True, threads=2)
+            for file in (root / "legacy").glob("*.tsv"):
+                self.assertEqual(file.read_bytes(), (root / "direct" / file.name).read_bytes())
+            with patch.object(jobs, "status"):
+                config = type("Config", (), dict(input_dir=root, platform=root / "empty", report_threads=1))
+                jobs.is6110(config)
+            self.assertIn("runs_selected\t0", (root / "empty/is6110/import_stats.tsv").read_text())
+
+    def test_invalid_budget(self):
+        for option in ("--report-jobs", "--general-threads", "--snp-threads", "--profiler-jobs",
+                       "--report-threads", "--snp-sort-mem"):
+            with self.subTest(option=option), patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                reports.parse_args(["--input-dir", "data", "--outdir", "tmp", option, "0"])
+
+    def test_both_paths_required_except_for_check(self):
+        self.assertTrue(reports.parse_args(["--check"]).check)
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "new reports"
+            for args in (["--outdir", dest], ["--input-dir", d],
+                         ["--input-dir", Path(d) / "missing", "--outdir", dest]):
+                with self.subTest(args=args):
+                    result = subprocess.run(["bash", ROOT / "run_batch_reports.sh", *args],
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("--input-dir", result.stderr)
+                    self.assertFalse(dest.exists())
+
+
+@unittest.skipUnless(HAS_EXCEL, "requires the report Python environment")
+class SyntheticReports(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="tb lite ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "batch data"
+        self.out = self.root / "separate reports"
+        self.platform = self.out / "tb-platform"
+        self.general = self.out / "general"
+        # Run the report writers with private dummy reference files.
+        (self.root / "bin").mkdir()
+        for name in ("batch_reports.py", "batch_report_tasks.py", "report_io.py", "profiler_parser.py",
+                     "filter_tbmix.py", "filter_table_by_samples.py", "concat_tables.py", "build_spoligo_table.py",
+                     "build_metrics_table.py", "build_is6110_tables.py", "build_final_table.py",
+                     "kraken_top_hits.py", "merge_snp_shards.sh", "write_import_snp_sql.py"):
+            shutil.copyfile(ROOT / "bin" / name, self.root / "bin" / name)
+        shutil.copyfile(ROOT / "run_batch_reports.sh", self.root / "run_batch_reports.sh")
+        put(self.root / "assets/h37rv.gbk",
+            "LOCUS       MOCK                       1 bp    DNA     linear   UNK 01-JAN-2000\n"
+            "DEFINITION  Dummy.\nACCESSION   MOCK\nORIGIN\n        1 n\n//\n")
+        put(self.root / "assets/spoldb4/spoldb4_reference.tsv", "octal\tsit\n0123\tX\n")
+        put(self.source / "Reports/general/FINAL_TABLE.xlsx", "old excel")
+        put(self.source / "Reports/tb-platform/general.tsv", "old tsv")
+        self.shards = self.source / "snp_db/shards"
+        self.shards.mkdir(parents=True)
+        for tag in ("sites", "alleles", "vcfrows"):
+            with gzip.open(self.shards / f"{tag}.batch_1.tsv.gz", "wt") as fh:
+                fh.write("")
+        put(self.shards / "samples.batch_1.txt", "A\n")
+        put(self.shards / "counts.batch_1.tsv", "sites\t0\nalleles\t0\nvcfrows\t0\n")
+        for sample in ("B", "A"):
+            put(self.source / f"fastp/{sample}/{sample}.fastp.json", "{}")
+            put(self.source / f"stats/picard/wgs/{sample}/{sample}.CollectWgsMetrics.coverage_metrics",
+                "GENOME_TERRITORY\tMEAN_COVERAGE\n1\t1.234\n")
+            put(self.source / f"stats/samtools/flagstat/{sample}/{sample}.flagstat", "mapped (50.0%)\n")
+            put(self.source / f"tb-mix/{sample}.mix.tsv",
+                f"Sample\tLvl1\tLvl2\tLvl3\tLvl4\tLvl5\n{sample}\t-\t-\t-\t-\t-\n")
+        put(self.source / "stats/bcftools/A.bcftools_stats.txt", "SN\t0\tnumber of records:\t0\n")
+        put(self.source / "tb-profiler/drug-resist/A/results/A.results.json", '{"drtype":"test"}')
+        put(self.source / "lineage/A.lg.tsv", "Sample\tlevel_1\nA\t-\n")
+        put(self.source / "spotyping/A/A.tsv", "A\t0000\t0123\n")
+        put(self.source / "spotyping/A/A.log", "Spacer1 0 2\n")
+        put(self.source / "rd/A/A.rd.tsv", "Sample\tvalue\nA\t0\nA\t1\n")
+        put(self.source / "kraken2/combined/mock.all_samples.txt",
+            "name\tA.bracken.add_Unclassified.tsv_frac\ndummy\t1\n")
+        put(self.source / "is6110/test/A/A__REF_table.txt", "header\n")
+
+    def collect(self, *args):
+        env = dict(os.environ, PATH=str(Path(sys.executable).parent) + ":" + os.environ["PATH"])
+        return subprocess.run(
+            ["bash", self.root / "run_batch_reports.sh", "--input-dir", self.source, "--outdir", self.out,
+             "--report-tmpdir", self.root, "--snp-sort-mem", "1M", *args],
+            env=env, text=True, capture_output=True, timeout=60,
+        )
+
+    def test_publish(self):
+        import openpyxl
+        def source_snapshot():
+            return {p.relative_to(self.source): p.read_bytes() for p in self.source.rglob("*") if p.is_file()}
+
+        original_files = source_snapshot()
+        self.assertFalse(self.out.exists())
+        result = self.collect("--report-jobs", "3", "--general-threads", "2", "--with-kraken")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("100%", result.stderr)
+        self.assertNotIn("\033", result.stderr)
+        self.assertEqual(source_snapshot(), original_files)
+        self.assertFalse((self.out / "Reports").exists())
+        self.assertTrue((self.out / "logs/timings.tsv").is_file())
+        for name in ("general.tsv", "tbmix.total.tsv", "filter.tbmix.tsv", "tblg.total.tsv"):
+            with (self.platform / name).open() as fh:
+                self.assertEqual([r[0] for r in list(csv.reader(fh, delimiter="\t"))[1:]], ["A"])
+        self.assertIn("1,23", (self.platform / "general.tsv").read_text())
+        self.assertIn("A\t0000\t0123\t\t\tX", (self.platform / "spotyping.full.tsv").read_text())
+        self.assertEqual((self.platform / "rd.tsv").read_text(), "Sample\tvalue\nA\t0\nA\t1\n")
+        self.assertIn("runs_selected\t1", (self.platform / "is6110/import_stats.tsv").read_text())
+        self.assertIn(str(self.platform / "snp"), (self.platform / "snp/import_snp.sql").read_text())
+        wb = openpyxl.load_workbook(self.general / "FINAL_TABLE.xlsx")
+        rows = list(wb.active.values)
+        self.assertEqual([r[0] for r in rows[2:]], ["A", "B"])
+        self.assertIn("0123", rows[2])
+        self.assertIn("dummy (1.00)", rows[2])
+        wb.close()
+        for path, flags in ((self.platform / "drug_resist.xlsx", ["--flat-header"]),
+                            (self.platform / "drug_resist_and_uncertain.xlsx",
+                             ["--flat-header", "--include-other-uncertain"]),
+                            (self.general / "drug_resist.xlsx", ["--include-other-uncertain"])):
+            original = self.root / "reference.xlsx"
+            subprocess.run([sys.executable, self.root / "bin/profiler_parser.py",
+                            "-i", self.source / "tb-profiler/drug-resist", "-g", self.root / "assets/h37rv.gbk",
+                            "-j", "1", "--no-progress", *flags, "-o", original], check=True, capture_output=True)
+            actual = openpyxl.load_workbook(path).active
+            expected = openpyxl.load_workbook(original).active
+            self.assertEqual(list(actual.values), list(expected.values))
+            self.assertEqual(actual.merged_cells, expected.merged_cells)
+            self.assertEqual(actual.freeze_panes, expected.freeze_panes)
+            self.assertEqual(actual.auto_filter.ref, expected.auto_filter.ref)
+            actual.parent.close()
+            expected.parent.close()
+
+    def test_serial_and_parallel_agree(self):
+        import openpyxl
+
+        def snapshot():
+            data = {}
+            for path in self.out.rglob("*"):
+                if not path.is_file() or path.parent == self.out or path.parent == self.out / "logs":
+                    continue
+                if path.suffix == ".xlsx":
+                    workbook = openpyxl.load_workbook(path)
+                    content = list(workbook.active.values)
+                    workbook.close()
+                elif path.suffix == ".gz":
+                    content = gzip.decompress(path.read_bytes())
+                else:
+                    content = path.read_bytes()
+                data[path.relative_to(self.out)] = content
+            return data
+
+        serial = self.collect("--report-jobs", "1", "--report-threads", "1", "--general-threads", "1",
+                              "--profiler-jobs", "1", "--snp-threads", "1")
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        reference = snapshot()
+        self.assertEqual(len(reference), 28)
+        parallel = self.collect("--report-jobs", "4", "--report-threads", "2")
+        self.assertEqual(parallel.returncode, 0, parallel.stderr)
+        self.assertEqual(snapshot(), reference)
+        with (self.out / "logs/timings.tsv").open() as fh:
+            times = list(csv.DictReader(fh, delimiter="\t"))
+        self.assertEqual({row["task"] for row in times}, set(reports.plan(False)))
+        self.assertTrue(all(row["status"] == "готово" for row in times))
+
+    def test_batch_destination(self):
+        self.out = self.source / "Reports"
+        logs = self.source / "batch_reports/logs"
+        put(self.out / "general/keep.txt", "keep")
+        result = self.collect("--log-dir", logs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((logs / "timings.tsv").is_file())
+        self.assertFalse((self.out / "logs").exists())
+        self.assertFalse((self.out / "Reports").exists())
+        self.assertEqual((self.out / "general/keep.txt").read_text(), "keep")
+        self.assertIn("MEAN_COVERAGE", (self.out / "tb-platform/general.tsv").read_text())
+
+    def test_incomplete_shards_preserve_old_reports(self):
+        put(self.platform / "general.tsv", "previous")
+        (self.shards / "counts.batch_1.tsv").unlink()
+        result = self.collect("--report-jobs", "3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("snp.log", result.stderr)
+        self.assertEqual((self.platform / "general.tsv").read_text(), "previous")
+        self.assertFalse((self.platform / "snp").exists())
+        self.assertFalse(list(self.out.glob(".reports-*")))
+        self.assertFalse(list(self.root.glob("tb-lite-*")))

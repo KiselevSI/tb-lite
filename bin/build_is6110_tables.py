@@ -43,6 +43,8 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from report_io import ordered_map, progress, status
+
 IS_ELEMENT_ID = 1
 IS_ELEMENT_NAME = "IS6110"
 TOOL_NAME = "ISMapper"
@@ -250,7 +252,7 @@ class TsvWriter:
 
 
 def discover_runs(
-    inputs: List[Path],
+    inputs: List[Path], *, direct=False,
 ) -> Tuple[List[Tuple[str, str, Path, Optional[Path]]], List[List[str]]]:
     """Собрать (sample, reference, table.txt, removed_hits) и список дублей.
 
@@ -261,6 +263,7 @@ def discover_runs(
     # Файл удалённых хитов привязываем к каталогу: у одного образца может быть
     # несколько каталогов ISMapper (например, при повторном запуске).
     explicit_removed: Dict[Path, Path] = {}
+    resolved_removed: Dict[Path, Path] = {}
     tables: Dict[Tuple[str, str], List[Path]] = {}
 
     for path in inputs:
@@ -272,7 +275,9 @@ def discover_runs(
             continue
 
         if REMOVED_RE.match(name):
-            explicit_removed.setdefault(path.resolve(), path)
+            resolved = path if direct else path.resolve()
+            resolved_removed[path] = resolved
+            explicit_removed.setdefault(resolved, path)
 
     runs: List[Tuple[str, str, Path, Optional[Path]]] = []
     duplicates: List[List[str]] = []
@@ -291,8 +296,11 @@ def discover_runs(
             ])
 
         sibling = kept.parent / kept.name[: -len(".txt")]
-        removed = explicit_removed.get(sibling.resolve())
-        if removed is None and sibling.exists():
+        resolved = resolved_removed.get(sibling)
+        if resolved is None and not direct:
+            resolved = sibling.resolve()
+        removed = explicit_removed.get(resolved)
+        if not direct and removed is None and sibling.exists():
             removed = sibling
 
         runs.append((sample, reference, kept, removed))
@@ -309,6 +317,7 @@ def build_tables(
     runs: List[Tuple[str, str, Path, Optional[Path]]],
     writers: Dict[str, TsvWriter],
     warnings: TsvWriter,
+    *, threads=1, direct=False,
 ) -> None:
     """Разобрать все прогоны, записывая строки в TSV по мере чтения.
 
@@ -321,8 +330,16 @@ def build_tables(
     call_id = 0
     removed_id = 0
 
-    for run_id, (sample, reference, table_path, removed_path) in enumerate(runs, start=1):
-        rows = read_table_rows(table_path)
+    def read(run):
+        _, _, table, removed = run
+        return read_table_rows(table), read_table_rows(removed) if removed is not None else []
+
+    records = ordered_map(read, runs, threads)
+    for run_id, (run, data) in enumerate(progress(zip(runs, records), len(runs), 25, 99, "таблицы"), 1):
+        sample, reference, table_path, removed_path = run
+        rows, removed_rows = data
+        resolved_table = table_path if direct else table_path.resolve()
+        table_txt_path = str(resolved_table)
 
         total = 0
         confident = 0
@@ -340,7 +357,7 @@ def build_tables(
                     "bad_main_row",
                     sample,
                     reference,
-                    str(table_path.resolve()),
+                    table_txt_path,
                     f"Skipped line {offset}: missing/invalid orientation/x/y",
                 )
                 continue
@@ -381,7 +398,7 @@ def build_tables(
                     "site_annotation_conflict",
                     sample,
                     reference,
-                    str(table_path.resolve()),
+                    table_txt_path,
                     f"Site id {site_id} has conflicting annotation; kept first occurrence",
                 )
 
@@ -413,7 +430,7 @@ def build_tables(
                 interruptions += 1
 
         if removed_path is not None:
-            for row in read_table_rows(removed_path):
+            for row in removed_rows:
                 left_start, left_end = parse_flank(row.get("left_flank"))
                 right_start, right_end = parse_flank(row.get("right_flank"))
                 removed_id += 1
@@ -430,9 +447,8 @@ def build_tables(
                     empty_to_blank(row.get("comparison_type")),
                 ])
 
-        output_dir = str(table_path.resolve().parent)
-        table_txt_path = str(table_path.resolve())
-        removed_hits_path = str(removed_path.resolve()) if removed_path is not None else ""
+        output_dir = str(resolved_table.parent)
+        removed_hits_path = str(removed_path if direct else removed_path.resolve()) if removed_path is not None else ""
 
         writers["ismapper_run"].write([
             str(run_id),
@@ -474,11 +490,14 @@ def write_tsv(path: Path, header: List[str], rows: List[List[str]]) -> None:
 
 def main() -> None:
     args = parse_args()
-    outdir = Path(args.outdir)
-    outdir.mkdir(parents=True, exist_ok=True)
+    write_tables(merge_inputs(args), Path(args.outdir))
 
-    inputs = merge_inputs(args)
-    runs, duplicates = discover_runs(inputs)
+
+def write_tables(inputs, outdir, *, threads=1, direct=False):
+    """direct is safe for a complete listing of absolute, symlink-free published paths."""
+    outdir.mkdir(parents=True, exist_ok=True)
+    status(20, "сопоставление таблиц")
+    runs, duplicates = discover_runs(inputs, direct=direct)
 
     writers = {
         table: TsvWriter(outdir / f"{table}.tsv", header)
@@ -487,7 +506,7 @@ def main() -> None:
     warnings = TsvWriter(outdir / "is6110_import_warnings.tsv", WARNING_COLUMNS)
     try:
         writers["is_element"].write([str(IS_ELEMENT_ID), IS_ELEMENT_NAME, "", ""])
-        build_tables(runs, writers, warnings)
+        build_tables(runs, writers, warnings, threads=threads, direct=direct)
     finally:
         for writer in writers.values():
             writer.close()

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from report_io import ordered_map, progress, status
+
 
 PICARD_COLUMNS = [
     "MEAN_COVERAGE",
@@ -59,7 +61,11 @@ def parse_args():
         action="store_true",
         help="Round numeric columns to 2 decimals",
     )
-    return parser.parse_args()
+    parser.add_argument("--threads", type=int, default=1, help="Parallel metric file readers")
+    args = parser.parse_args()
+    if args.threads < 1:
+        parser.error("--threads must be positive")
+    return args
 
 
 def read_input_list(path: str | None) -> list[str]:
@@ -155,26 +161,25 @@ def parse_flagstat(path: Path) -> dict:
     return parsed
 
 
+def read_metrics(entries, parser, threads):
+    yield from ordered_map(parser, map(Path, entries), threads)
+
+
 def main():
     args = parse_args()
-
     rows: dict[str, dict] = {}
+    for items, manifest, parser, label, start, end in (
+        (args.wgs, args.wgs_list, parse_picard, "Picard", 20, 45),
+        (args.bcftools, args.bcftools_list, parse_bcftools, "bcftools", 45, 70),
+        (args.flagstat, args.flagstat_list, parse_flagstat, "flagstat", 70, 90),
+    ):
+        entries = merge_inputs(items, manifest)
+        parsed_rows = read_metrics(entries, parser, args.threads)
+        for parsed in progress(parsed_rows, len(entries), start, end, label):
+            if parsed:
+                rows.setdefault(parsed["ID"], {}).update(parsed)
 
-    for entry in merge_inputs(args.wgs, args.wgs_list):
-        parsed = parse_picard(Path(entry))
-        if parsed:
-            rows.setdefault(parsed["ID"], {}).update(parsed)
-
-    for entry in merge_inputs(args.bcftools, args.bcftools_list):
-        parsed = parse_bcftools(Path(entry))
-        if parsed:
-            rows.setdefault(parsed["ID"], {}).update(parsed)
-
-    for entry in merge_inputs(args.flagstat, args.flagstat_list):
-        parsed = parse_flagstat(Path(entry))
-        if parsed:
-            rows.setdefault(parsed["ID"], {}).update(parsed)
-
+    status(90, "запись метрик")
     df = pd.DataFrame(rows.values()) if rows else pd.DataFrame(columns=["ID"])
 
     for column in FINAL_COLUMNS:

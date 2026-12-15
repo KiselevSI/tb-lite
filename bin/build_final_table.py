@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 
+from report_io import status
+
 
 # ----------------- кастомные настройки -----------------
 RENAME_MAP: Dict[str, str] = {
@@ -388,6 +390,7 @@ def parse_args():
 def main():
     a = parse_args()
 
+    status(5, "объединение TSV")
     # 1) База без DR
     base_dfs: list[pd.DataFrame] = []
     if a.multiqc:
@@ -406,11 +409,13 @@ def main():
     top_map: Dict[str, str] = {}
     sub_map: Dict[str, str] = {}
     if a.dr:
+        status(15, "чтение Excel")
         dr_flat, top_map, sub_map = dr_to_flat_with_maps(a.dr)
         base = pd.merge(base, dr_flat, on="ID", how=a.join)
 
     merged = base
 
+    status(40, "форматы столбцов")
     # 3) Постобработка значений
     for col, width in a.zfill_cols.items():
         if col in merged:
@@ -434,6 +439,7 @@ def main():
     has_dr = bool(top_map)
 
     if a.out.lower().endswith(".xlsx"):
+        status(50, "запись Excel")
         with pd.ExcelWriter(a.out, engine="xlsxwriter") as writer:
             if has_dr:
                 data_start_row = 2
@@ -465,6 +471,7 @@ def main():
                         ws.write(0, col, top, top_fmt)
                     col = end + 1
 
+                status(80, "форматирование Excel")
                 format_alt_codon_columns(
                     ws=ws,
                     workbook=writer.book,
@@ -476,6 +483,7 @@ def main():
             else:
                 write_df.to_excel(writer, sheet_name="Data", index=False)
 
+            status(90, "упаковка Excel")
             # числовой формат
             try:
                 num_fmt = writer.book.add_format({"num_format": "#,##0.00"})

@@ -3,6 +3,8 @@
 import argparse
 from pathlib import Path
 
+from report_io import ordered_map, progress
+
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -51,31 +53,41 @@ def read_input_list(path: Path) -> list[Path]:
     return items
 
 
+def concatenate(inputs, output, *, keep_header=False, prepend_line=None, threads=1):
+    def read(path):
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    kept_header = False
+    with Path(output).open("w", encoding="utf-8") as out_handle:
+        if prepend_line is not None:
+            out_handle.write(prepend_line + "\n")
+
+        # The batch inputs are small per-sample TSVs. Keep the original streaming
+        # path for CLI callers concatenating arbitrarily large individual files.
+        if threads == 1:
+            for path in progress(inputs, len(inputs), 20, 95, "файлы"):
+                with path.open(encoding="utf-8", errors="replace") as src:
+                    if keep_header:
+                        first = src.readline()
+                        if first and not kept_header:
+                            out_handle.write(first)
+                            kept_header = True
+                    out_handle.writelines(src)
+            return
+
+        contents = ordered_map(read, inputs, threads)
+        for text in progress(contents, len(inputs), 20, 95, "файлы"):
+            if keep_header and text:
+                if kept_header:
+                    text = text.partition("\n")[2]
+                kept_header = True
+            out_handle.write(text)
+
+
 def main():
     args = parse_args()
-
-    inputs = read_input_list(Path(args.input_list))
-    kept_header = False
-
-    with Path(args.output).open("w", encoding="utf-8") as out_handle:
-        if args.prepend_line is not None:
-            out_handle.write(args.prepend_line)
-            out_handle.write("\n")
-
-        for path in inputs:
-            with path.open("r", encoding="utf-8", errors="replace") as in_handle:
-                if args.keep_header:
-                    first_line = in_handle.readline()
-                    if not first_line:
-                        continue
-                    if not kept_header:
-                        out_handle.write(first_line)
-                        kept_header = True
-                    for line in in_handle:
-                        out_handle.write(line)
-                else:
-                    for line in in_handle:
-                        out_handle.write(line)
+    concatenate(read_input_list(Path(args.input_list)), args.output,
+                keep_header=args.keep_header, prepend_line=args.prepend_line)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ from typing import Dict, Any, List, Tuple, Optional, Iterable
 import pandas as pd
 import xlsxwriter
 
+from report_io import progress, status
+
 # ─────────── constant data ──────────────────────────────────────────────── #
 DRUGS = [
     "Rifampicin", "Isoniazid", "Ethambutol", "Pyrazinamide",
@@ -582,13 +584,14 @@ def iter_processed(
     return_other: bool,
     jobs: int,
     chunksize: int,
+    processor=process_one_json,
 ) -> Iterable[Tuple[str, Dict[Tuple[str, str], str], Optional[Dict[Tuple[str, str], str]]]]:
     input_strings = [str(p) for p in input_files]
 
     if jobs <= 1:
         init_worker(gene_index, include_other_uncertain, return_other)
         for item in input_strings:
-            yield process_one_json(item)
+            yield processor(item)
         return
 
     with ProcessPoolExecutor(
@@ -596,7 +599,10 @@ def iter_processed(
         initializer=init_worker,
         initargs=(gene_index, include_other_uncertain, return_other),
     ) as executor:
-        yield from executor.map(process_one_json, input_strings, chunksize=chunksize)
+        # Limit the queue of parsed records when Excel writing is slower than the readers.
+        window = jobs * chunksize * 4
+        for start in range(0, len(input_strings), window):
+            yield from executor.map(processor, input_strings[start:start + window], chunksize=chunksize)
 
 
 def iter_with_progress(
@@ -630,10 +636,10 @@ def iter_with_progress(
 
 
 class SummaryWorkbookWriter:
-    def __init__(self, out_path: Path, flat_header: bool) -> None:
+    def __init__(self, out_path: Path, flat_header: bool, *, streaming=False) -> None:
         self.out_path = out_path
         self.flat_header = flat_header
-        self.workbook = xlsxwriter.Workbook(str(out_path))
+        self.workbook = xlsxwriter.Workbook(str(out_path), {"constant_memory": streaming})
         self.ws = self.workbook.add_worksheet("TB-Summary")
 
         self.hdr_fmt = self.workbook.add_format({"bold": True, "align": "center", "valign": "vcenter", "border": 1})
@@ -651,22 +657,14 @@ class SummaryWorkbookWriter:
             self._write_multi_header()
 
     def _write_multi_header(self) -> None:
-        self.ws.write_blank(0, 0, "", self.hdr_fmt)
-        self.ws.write(1, 0, "Sample", self.sub_fmt)
-
-        self.ws.write_blank(0, 1, "", self.hdr_fmt)
-        self.ws.write(1, 1, "Other Variants", self.sub_fmt)
-
-        self.ws.write_blank(0, 2, "", self.hdr_fmt)
-        self.ws.write(1, 2, "dr_type", self.sub_fmt)
-
-        col = 3
-        for drug in DRUGS:
-            start, end = col, col + len(FIELDS) - 1
-            self.ws.merge_range(0, start, 0, end, drug, self.hdr_fmt)
-            for i, field in enumerate(FIELDS):
-                self.ws.write(1, start + i, field, self.sub_fmt)
-            col = end + 1
+        # In constant-memory mode a row must be complete before starting the next.
+        for col in range(3):
+            self.ws.write_blank(0, col, "", self.hdr_fmt)
+        for i, drug in enumerate(DRUGS):
+            start = 3 + i * len(FIELDS)
+            self.ws.merge_range(0, start, 0, start + len(FIELDS) - 1, drug, self.hdr_fmt)
+        for col, field in enumerate(["Sample", "Other Variants", "dr_type"] + FIELDS * len(DRUGS)):
+            self.ws.write(1, col, field, self.sub_fmt)
 
     def _write_flat_header(self) -> None:
         self.ws.write(0, 0, "Sample", self.hdr_fmt)
@@ -724,6 +722,35 @@ class SummaryWorkbookWriter:
             self.ws.freeze_panes(2, 3)
             self.ws.autofilter(1, 0, total_rows + 1, len(ORDERED_COLUMNS))
         self.workbook.close()
+
+
+def process_batch_json(path_str):
+    path = Path(path_str)
+    try:
+        sample = load_json(path)
+        regular = summarise(sample, gene_index=_WORKER_GENE_INDEX)
+        extended = summarise(sample, gene_index=_WORKER_GENE_INDEX, include_other_uncertain=True)
+        return path.stem.split(".")[0], regular, extended
+    except Exception as exc:
+        raise RuntimeError(f"Failed to process {path}: {exc}") from exc
+
+
+def write_batch_workbooks(paths, genbank, jobs, platform, general):
+    """One pass over the JSON files for the three published Excel layouts."""
+    status(20, "подготовка Excel")
+    rows = iter_processed(paths, build_gene_index(genbank), False, False, jobs, 32, process_batch_json)
+    writers = [
+        SummaryWorkbookWriter(platform / "drug_resist.xlsx", True, streaming=True),
+        SummaryWorkbookWriter(platform / "drug_resist_and_uncertain.xlsx", True, streaming=True),
+        SummaryWorkbookWriter(general / "drug_resist.xlsx", False, streaming=True),
+    ]
+    for i, (sample, regular, extended) in enumerate(progress(rows, len(paths), 20, 85, "JSON"), 1):
+        writers[0].write_record(i, sample, regular)
+        writers[1].write_record(i, sample, extended)
+        writers[2].write_record(i, sample, extended)
+    for i, writer in enumerate(writers):
+        status(85 + i * 5, f"упаковка Excel {i + 1}/3")
+        writer.close(len(paths))
 
 
 def records_to_dataframe(

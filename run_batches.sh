@@ -22,6 +22,7 @@ KRAKEN2_DB_LABEL=""
 KRAKEN2_DB_2=""
 KRAKEN2_DB_LABEL_2=""
 BENCHMARK=0
+REPORT_ARGS=()
 ORIG_ARGS=("$@")
 
 usage() {
@@ -43,6 +44,13 @@ usage() {
   --kraken2_db_label    Лейбл первой Kraken2 БД
   --kraken2_db_2        Путь ко второй Kraken2 БД
   --kraken2_db_label_2  Лейбл второй Kraken2 БД
+  --report-jobs N       Сколько отчётных задач выполняется одновременно (3)
+  --general-threads N   Потоки чтения для general (8)
+  --report-threads N    Потоки чтения на прочую задачу (4)
+  --profiler-jobs N     Процессы разбора JSON (2)
+  --snp-threads N       Потоки sort и pigz (4)
+  --snp-sort-mem SIZE   Буфер sort для SNP (2G)
+  --report-tmpdir DIR   Временный каталог отчётов (TMPDIR или /tmp)
   --benchmark    Сохранить трассировку Nextflow и метрики производительности
                  в <outdir>/benchmark/ (время, CPU, память, образцов в час)
   --help         Показать справку
@@ -77,6 +85,15 @@ while [[ $# -gt 0 ]]; do
         --kraken2_db_label) KRAKEN2_DB_LABEL="$2"; shift 2 ;;
         --kraken2_db_2) KRAKEN2_DB_2="$2"; shift 2 ;;
         --kraken2_db_label_2) KRAKEN2_DB_LABEL_2="$2"; shift 2 ;;
+        --report-jobs|--general-threads|--report-threads|--profiler-jobs|--snp-threads)
+            [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "$1: нужно положительное целое число" >&2; exit 2; }
+            REPORT_ARGS+=("$1" "$2"); shift 2 ;;
+        --snp-sort-mem)
+            [[ ${2:-} =~ ^[1-9][0-9]*[KMGT%]?$ ]] || { echo "$1: укажите размер, например 2G" >&2; exit 2; }
+            REPORT_ARGS+=("$1" "$2"); shift 2 ;;
+        --report-tmpdir)
+            [[ -d ${2:-} && -w ${2:-} ]] || { echo "$1: нет доступного каталога" >&2; exit 2; }
+            REPORT_ARGS+=("$1" "$2"); shift 2 ;;
         --benchmark)   BENCHMARK=1;      shift ;;
         --help)        usage ;;
         *) echo "Неизвестный аргумент: $1"; usage ;;
@@ -98,8 +115,8 @@ if [[ ! -f "$INPUT" ]]; then
     exit 1
 fi
 
-if [[ ! -f "${PIPELINE_DIR}/main.nf" ]]; then
-    echo "Ошибка: main.nf не найден в ${PIPELINE_DIR}"
+if [[ ! -f "${PIPELINE_DIR}/main.nf" || ! -f "${PIPELINE_DIR}/run_batch_reports.sh" ]]; then
+    echo "Ошибка: нужны main.nf и run_batch_reports.sh в ${PIPELINE_DIR}"
     exit 1
 fi
 
@@ -416,7 +433,7 @@ record_benchmark_run() {
 
 run_benchmark_summary() {
     echo ""
-    echo "Считаю сводку бенчмарка..."
+    echo "Отчёты готовы. Считаю бенчмарк отдельно (fastp, Picard и du по outdir)..."
     if python3 "${PIPELINE_DIR}/bin/benchmark_summary.py" --bench-dir "$BENCH_DIR" --outdir "$OUTDIR"; then
         echo "  Сводка: ${BENCH_DIR}/summary.md"
     else
@@ -476,38 +493,24 @@ merge_unsupported_layouts() {
 }
 
 run_final_reports() {
-    local reports_workdir="${WORKDIR}/_batch_reports"
-    local nf_cmd=(
-        nextflow run "${PIPELINE_DIR}/batch_reports.nf"
-        --outdir "$OUTDIR"
-        --skip_multiqc
-        -w "$reports_workdir"
-        -resume
-    )
-
-    if [[ "$PROFILE" != "local" ]]; then
-        nf_cmd+=(-profile "$PROFILE")
-    fi
-
-    if (( WITH_KRAKEN )); then
-        nf_cmd+=(--kraken2_db "$KRAKEN2_DB")
-        [[ -n "$KRAKEN2_DB_LABEL" ]] && nf_cmd+=(--kraken2_db_label "$KRAKEN2_DB_LABEL")
-        [[ -n "$KRAKEN2_DB_2" ]] && nf_cmd+=(--kraken2_db_2 "$KRAKEN2_DB_2")
-        [[ -n "$KRAKEN2_DB_LABEL_2" ]] && nf_cmd+=(--kraken2_db_label_2 "$KRAKEN2_DB_LABEL_2")
-    else
-        nf_cmd+=(--skip_kraken)
-    fi
-
-    if (( BENCHMARK )); then add_benchmark_flags nf_cmd final_reports; fi
+    local cmd=(bash "${PIPELINE_DIR}/run_batch_reports.sh" --profile "$PROFILE"
+               --input-dir "$OUTDIR" --outdir "$OUTDIR/Reports"
+               --log-dir "$OUTDIR/batch_reports/logs" "${REPORT_ARGS[@]}")
+    if (( WITH_KRAKEN )); then cmd+=(--with-kraken); fi
 
     echo ""
     echo "Собираю общий Reports/..."
     local start_ts end_ts exit_code=0
     start_ts=$(date +%s)
-    "${nf_cmd[@]}" || exit_code=$?
+    "${cmd[@]}" || exit_code=$?
     end_ts=$(date +%s)
     if (( BENCHMARK )); then
-        record_benchmark_run final_reports "$TOTAL_SAMPLES" "$start_ts" "$end_ts" "$exit_code" "$reports_workdir"
+        record_benchmark_run final_reports "$TOTAL_SAMPLES" "$start_ts" "$end_ts" "$exit_code" ""
+    fi
+    if (( exit_code )); then
+        echo "Команда для повтора только отчётов:" >&2
+        printf '%q ' "${cmd[@]}" >&2
+        echo >&2
     fi
     return "$exit_code"
 }
@@ -589,6 +592,7 @@ for (( i = RESUME_FROM; i <= TOTAL_BATCHES; i++ )); do
             [[ -n "$KRAKEN2_DB_2" ]] && echo -n " --kraken2_db_2 $KRAKEN2_DB_2"
             [[ -n "$KRAKEN2_DB_LABEL_2" ]] && echo -n " --kraken2_db_label_2 $KRAKEN2_DB_LABEL_2"
         fi
+        if (( ${#REPORT_ARGS[@]} )); then printf ' %q' "${REPORT_ARGS[@]}"; fi
         if (( BENCHMARK )); then echo -n " --benchmark"; fi
         echo ""
         echo ""

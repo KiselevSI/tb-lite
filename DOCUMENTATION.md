@@ -352,8 +352,8 @@ stats/flagstat, bcftools stats, отчёты Kraken2. Конфиг —
    `snp_db/shards/`, дедуплицируя сайты внутри шарда по `site_key`. Тег —
    `--batch_tag`, а если он не задан, тег выводится из состава образцов.
    Поэтому перезапуск перезаписывает тот же шард и дублей не возникает.
-2. **Склейка** — `SNP_DB_TABLES` (`bin/merge_snp_shards.sh` +
-   `bin/write_import_snp_sql.py`) **только в `batch_reports.nf`**. Сливает
+2. **Склейка** — `bin/merge_snp_shards.sh` и `bin/write_import_snp_sql.py`.
+   Их вызывает `run_batch_reports.sh` или `SNP_DB_TABLES` в `batch_reports.nf`. Склейка объединяет
    шарды, при повторах `site_key` берёт запись с максимальным `QUAL`,
    генерирует `import_snp.sql`.
 
@@ -398,11 +398,38 @@ cat   <outdir>/Reports/tb-platform/snp/snp_db_manifest.tsv
    `batch_reports/filter/*.batch_N.txt`. После всех батчей они
    объединяются в `Reports/general/bad_reads_low_coverage.txt`,
    `bad_reads_invalid_fastq.txt` и `unsupported_sra_layout.txt`.
-6. Запускает `batch_reports.nf --skip_multiqc` (work-каталог
-   `<workdir>/_batch_reports`, `-resume`): общие `Reports/general`,
-   `Reports/tb-platform`, `is6110/`, `snp/`.
+6. Вызывает `run_batch_reports.sh --input-dir "$OUTDIR" --outdir "$OUTDIR/Reports"`
+   с `--log-dir "$OUTDIR/batch_reports/logs"`, профилем, флагом Kraken и
+   лимитами отчётов. В batch-режиме MultiQC и когортная SNP-матрица отключены.
 
-В batch-режиме **не строятся** MultiQC и когортная SNP-матрица.
+### Финальная сборка без Nextflow
+
+`bin/batch_reports.py` управляет очередью локальных процессов и панелью.
+Задачи `bin/batch_report_tasks.py` читают опубликованные файлы из `--input-dir`.
+При отдельном вызове `--outdir` задаёт каталог для `general/` и `tb-platform/`.
+В файле `import_snp.sql` используется итоговый путь `<outdir>/tb-platform/snp`.
+По умолчанию журналы находятся в `<outdir>/logs/`.
+Размеры пулов и примеры запуска приведены в [README.md](README.md#4-batch-режим-большие-наборы).
+Ограничения Nextflow на этот этап не распространяются.
+
+- База Excel берётся из имён fastp JSON. Для TB Platform список прошедших
+  фильтр берётся из имён bcftools stats. Метрики и TB-Mix собираются один раз,
+  для сайта сохраняются отфильтрованные копии. Обе версии `filter.tbmix.tsv`
+  зависят от TBLG и соответствующей версии TB-Mix.
+- Один проход по JSON TB-Profiler даёт три книги с прежними шапками.
+  `FINAL_TABLE.xlsx` ждёт general, TB-Profiler, SpoTyping, обе версии
+  фильтра TB-Mix и, при `--with-kraken`, сводку из `kraken2/combined/`.
+- RD, IS6110 и склейка SNP независимы от Excel. Для single-end без ISMapper
+  сохраняются пустые таблицы со схемой. У пяти типов SNP-шардов должны
+  совпадать наборы тегов. Для каталога без шардов сохранён ручной
+  `batch_reports.nf -entry SNP_DB_ONLY` с восстановлением из `annotate_vcf/`.
+
+Промежуточные файлы живут в отдельном подкаталоге `--report-tmpdir`.
+На этом диске нужно место для временных файлов Excel и сортировки SNP.
+Выходы сначала записываются во временный каталог внутри `--outdir`.
+После успеха всех задач они заменяют одноимённые файлы в каталоге отчётов по одному.
+При сбое задачи старые файлы остаются на месте. Повтор запускает всю
+сводку заново. `run_batches.sh` печатает команду повтора без запуска батчей.
 
 `batch_reports.nf` читает результаты из `outdir` по глобам с
 `checkIfExists: true`: если нет хотя бы одного типа файлов, падает весь
@@ -425,7 +452,9 @@ Supplementary Table S4). Без флага команды Nextflow не меня
    raw-формате (мс, байты), поэтому очистка `work/` ему не мешает.
 3. Для каждого запуска (включая упавшие и `final_reports`) дописывает
    строку в `benchmark/batches.tsv`: время начала/конца, wall-clock, код
-   выхода и объём `work/` перед очисткой.
+   выхода и объём `work/` перед очисткой. Для `final_reports` сохраняются
+   время и код выхода, размер `work/` равен `NA`. CPU и память из trace
+   относятся только к задачам Nextflow.
 4. Если батч перезапускается, прошлая трассировка переезжает в
    `benchmark/attempts/`. Задачи, которые при `-resume` пришли как `CACHED`,
    берут метрики оттуда (по hash задачи).
@@ -447,7 +476,7 @@ Supplementary Table S4). Без флага команды Nextflow не меня
 | `per_process.tsv` | По процессам: число задач, выделенные cpus, realtime (медиана/p95/max), peak RSS, %CPU, CPU-часы и их доля |
 | `per_sample.tsv` | По образцам: CPU-часы, латентность, время загрузки SRA, peak RSS и процесс, I/O, сырые чтения/основания (fastp), среднее покрытие (Picard) |
 | `per_batch.tsv` | По запускам: wall-clock, образцов в час, CPU-часы, объём `work/` |
-| `batch_N/`, `final_reports/` | `trace.tsv`, `report.html`, `timeline.html` Nextflow |
+| `batch_N/` | `trace.tsv`, `report.html`, `timeline.html` Nextflow |
 
 Как считаются метрики:
 
@@ -484,6 +513,7 @@ Supplementary Table S4). Без флага команды Nextflow не меня
 |---|---|---|
 | `main.nf --vcf_annotation_only --vcf_list` | SnpEff-аннотация готовых VCF | `PREPARE_VCF_ANNOTATION_INPUT` (проверка «ровно 1 sample», `bcftools reheader` на имя из CSV) → `BCFTOOLS_ANNOTATE`* → `SNPEFF` → `annotate_vcf/` |
 | `snp_matrix.nf --vcf_input` | Когортная SNP-матрица из готовых VCF | `PREPARE_SNP_MATRIX_VCF` (reheader + подсчёт вариантов) → `ANN_TABLE` (как в 2.9) |
+| `run_batch_reports.sh` | Сводка готовых батчей без Nextflow | `bin/batch_reports.py` и `bin/batch_report_tasks.py` |
 | `batch_reports.nf` | Отчёты по готовому `outdir` | `REPORTS` + `SNP_DB_FINAL` |
 | `batch_reports.nf -entry SNP_DB_ONLY` | Только SNP-таблицы | `SNP_DB_FINAL` |
 
@@ -677,6 +707,7 @@ Executor `local`, всего 12 CPU (`nextflow.config`). Ресурсы по lab
 | `Reports/snp_matrix/` | ANN_TABLE | `FINAL_ANNOTATION_TABLE.tsv`, `cohort.*` |
 | `multiqc/` | MULTIQC | `TB-Lite-QC_multiqc_report.html` + `_data/` |
 | `batch_reports/filter/` | batch-режим | списки отбраковки по батчам |
+| `batch_reports/logs/` | `run_batch_reports.sh` | журналы задач, `timings.tsv` |
 | `versions.txt` | VERSIONS | версии программ |
 
 Отдельно по этапам видно, что сохраняется и для отбракованных образцов:
@@ -693,6 +724,7 @@ tb-lite/
 ├── batch_reports.nf         # отчёты по готовому outdir (+ -entry SNP_DB_ONLY)
 ├── snp_matrix.nf            # SNP-матрица из готовых VCF
 ├── run_batches.sh           # batch-режим
+├── run_batch_reports.sh     # сводка готовых батчей без Nextflow
 ├── nextflow.config          # параметры, профили
 ├── conf/
 │   ├── base.config          # ресурсы по label
@@ -740,6 +772,7 @@ tb-lite/
 | `vcf_to_snp_shards.py` | шарды SNP_DB |
 | `merge_snp_shards.sh` | склейка шардов |
 | `write_import_snp_sql.py` | `import_snp.sql` |
+| `batch_reports.py`, `batch_report_tasks.py`, `report_io.py` | очередь, задачи и прогресс финальной сборки батчей |
 | `benchmark_summary.py` | сводка `run_batches.sh --benchmark` (запускается на хосте, только stdlib) |
 
 ---
