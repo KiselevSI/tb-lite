@@ -122,7 +122,7 @@ def records(config):
     return result
 
 
-def input_signature(config, tasks):
+def input_signature(config, tasks, progress=None):
     paths = set()
     for task in tasks.values():
         paths.update(task.module.get('external', []))
@@ -132,5 +132,5 @@ def input_signature(config, tasks):
     hashes = {}
     for value in sorted(paths):
         path = Path(value)
-        hashes[value] = tree_files(path) if path.is_dir() else digest(path)
+        hashes[value] = tree_files(path, progress) if path.is_dir() else digest(path, progress)
     return hashes

@@ -42,6 +42,38 @@ def sample(path):
 if any(flag in args for flag in ('--version', '-version', '-v')) or name in ('bbversion.sh',) or (not args and name in ('bwa', 'SnpSift')):
     print({'bwa': 'Version: 0.test', 'snpEff': 'SnpEff 0.test', 'SnpSift': 'SnpSift version 0.test',
            'tblg': 'tblg, version 0.test', 'fastqc': 'FastQC v0.test'}.get(name, name + ' 0.test'))
+elif name in ('prefetch', 'fasterq-dump') and '--help' in args:
+    print('synthetic help')
+elif name == 'vdb-config':
+    print('NCBI_SETTINGS = ""')
+elif name == 'prefetch':
+    sid = args[-1]
+    if sid == 'SRR7':
+        sys.exit(1)
+    Path(sid).mkdir(exist_ok=True)
+    if sid != 'SRR8':
+        put(sid + '/' + sid + '.sra')
+elif name == 'vdb-validate':
+    print('checksums complete')
+elif name == 'fasterq-dump':
+    sid = Path(args[-1]).stem
+    if sid == 'SRR3':
+        print('READ.len(100) != QUALITY.len(90)', file=sys.stderr)
+        sys.exit(3)
+    if sid == 'SRR6':
+        print('synthetic I/O failure', file=sys.stderr)
+        sys.exit(4)
+    count = {'SRR1': 1, 'SRR2': 2, 'SRR4': 3, 'SRR5': 0}[sid]
+    folder = Path(option('--outdir', '.'))
+    for i in range(count):
+        name = sid + (f'_{i + 1}' if count > 1 else '') + '.fastq'
+        put(folder / name, '@synthetic\nACGT\n+\nIIII\n')
+elif name == 'pigz':
+    for source in [Path(value) for value in args if value.endswith('.fastq')]:
+        put(str(source) + '.gz', source.read_text())
+        source.unlink()
+elif name == 'sleep':
+    pass  # The real retry delays are not needed in a deterministic failure fixture.
 elif name == 'fastp':
     for inp, out in (('--in1', '--out1'), ('--in2', '--out2')):
         if option(inp):

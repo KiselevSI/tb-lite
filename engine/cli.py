@@ -24,8 +24,14 @@ def parser():
     for flag in ('input', 'outdir', 'config'):
         p.add_argument('--' + flag)
     p.add_argument('--workflow', choices=('wgs', 'annotation', 'matrix', 'reports', 'snp-db', 'demo', 'custom'))
-    p.add_argument('--input-mode', choices=('fastq', 'sra'))
-    p.add_argument('--input-dir')
+    p.add_argument('--input-mode', '--input_mode', choices=('fastq', 'sra'))
+    p.add_argument('--input-dir', '--input_dir')
+    legacy_input = p.add_mutually_exclusive_group()
+    legacy_input.add_argument('--samples')
+    legacy_input.add_argument('--sra-ids', '--sra_ids')
+    legacy_input.add_argument('--vcf-list', '--vcf_list')
+    legacy_input.add_argument('--vcf-input', '--vcf_input')
+    p.add_argument('--vcf-annotation-only', '--vcf_annotation_only', action='store_true')
     for flag in ('reference', 'rd-db', 'is6110', 'spoldb4', 'chr-name', 'levels', 'multiqc-config',
                  'snpeff-db', 'snpeff-data-dir', 'gbk', 'h37rv-feature-table', 'kraken2-db',
                  'kraken2-db-label', 'kraken2-db-2', 'kraken2-db-label-2', 'batch-tag'):
@@ -53,6 +59,24 @@ def parser():
 
 
 def configuration(args):
+    # Keep the existing input spellings, translating them to an explicit workflow.
+    for alias, workflow, input_mode in (('samples', 'wgs', 'fastq'), ('sra_ids', 'wgs', 'sra'),
+                                        ('vcf_list', 'annotation', None), ('vcf_input', 'matrix', None)):
+        value = getattr(args, alias)
+        if value is not None:
+            if args.input is not None and args.input != value:
+                raise ConfigError(f'Конфликт --input и --{alias}')
+            if args.workflow is not None and args.workflow != workflow:
+                raise ConfigError(f'--{alias} задаёт workflow={workflow}')
+            if input_mode and args.input_mode and args.input_mode != input_mode:
+                raise ConfigError(f'--{alias} задаёт input-mode={input_mode}')
+            args.input, args.workflow = value, workflow
+            if input_mode:
+                args.input_mode = input_mode
+    if args.vcf_annotation_only:
+        if args.workflow and args.workflow != 'annotation':
+            raise ConfigError('--vcf_annotation_only задаёт workflow=annotation')
+        args.workflow = 'annotation'
     overrides = {}
     mapping = {'max_cpus': ('resources', 'max_cpus'), 'max_memory': ('resources', 'max_memory'),
                'max_jobs': ('resources', 'max_jobs'), 'min_free_disk': ('storage', 'min_free_disk'),

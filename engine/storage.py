@@ -11,15 +11,17 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def digest(path):
+def digest(path, progress=None):
     value = hashlib.sha256()
     with Path(path).open('rb') as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(chunk)
+            if progress:
+                progress(path, len(chunk))
     return value.hexdigest()
 
 
-def tree_files(path):
+def tree_files(path, progress=None):
     """Inventory a declared output tree only; never scan the results root."""
     path = safe_path(path)
     files = {}
@@ -30,7 +32,7 @@ def tree_files(path):
                 raise ValueError(f'Unsupported output type: {child}')
         for name in sorted(names):
             child = Path(parent) / name
-            files[child.relative_to(path).as_posix()] = digest(child)
+            files[child.relative_to(path).as_posix()] = digest(child, progress)
     return dict(sorted(files.items()))
 
 
@@ -115,6 +117,27 @@ def sync_directory(path):
 
 
 @contextmanager
+def source_lock(config):
+    """Hold an existing producer's cooperative lock for the entire read generation."""
+    source = config.get('pipeline', {}).get('input_dir')
+    handles = []
+    try:
+        if source and Path(source).resolve() != Path(config['outdir']).resolve():
+            lock = Path(source) / '.tb-lite-publish.lock'
+            if lock.exists():
+                fd = os.open(safe_path(lock), os.O_RDONLY | os.O_NOFOLLOW)
+                handles.append(fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise RuntimeError(f'Источник занят публикацией: {source}') from exc
+        yield tuple(handles)
+    finally:
+        for fd in handles:
+            os.close(fd)
+
+
+@contextmanager
 def output_lock(out):
     out = safe_path(out)
     if out == Path('/tmp') or Path('/tmp') in out.parents:
@@ -158,6 +181,11 @@ def publish(task, out, run, state):
             import hashlib
             cache = safe_path(out / '.tb-lite/cache' / run / hashlib.sha256(task.key.encode()).hexdigest() / alias)
             cache.parent.mkdir(parents=True, exist_ok=True)
+            for member in files:
+                with (source / member).open('rb') as stream:
+                    os.fsync(stream.fileno())
+            for parent, directories, _ in os.walk(source, topdown=False):
+                sync_directory(parent)
             os.replace(source, cache)
             sync_directory(cache.parent)
             artifacts[alias] = dict(path=str(cache), sha256=tree_digest(files), kind='directory',
@@ -243,16 +271,26 @@ def publication_manifest(tasks, out):
 
 def reconcile_publications(current, out, run, state, workflow):
     """Retire only our previous generation; retain other workflows and all user files."""
-    marker = safe_path(out / '.tb-lite/last-success-publications.json')
-    if not marker.exists():
-        marker = safe_path(out / '.tb-lite/publications.json')
-    old = json.loads(marker.read_text()) if marker.exists() else {}
-    previous = old.get('files', {})
+    previous = {}
+    for name in ('last-success-publications.json', 'publications.json'):
+        marker = safe_path(out / '.tb-lite' / name)
+        old = json.loads(marker.read_text()) if marker.exists() else {}
+        previous.update({name: dict(value, workflow=value.get('workflow', old.get('workflow'))) for name, value in old.get('files', {}).items()})
+    # Ownership is committed before file replacement, so include even publications
+    # made by a failed/killed generation which never wrote a final manifest.
+    for row in state.db.execute('SELECT p.*, c.workflow FROM publications p LEFT JOIN publication_context c USING(path)'):
+        context = row['workflow'] or previous.get(row['path'], {}).get('workflow')
+        if not context:
+            record = state.db.execute('SELECT r.config FROM attempts a JOIN runs r ON r.id=a.run WHERE a.key=? ORDER BY a.started DESC LIMIT 1', (row['owner'],)).fetchone()
+            context = json.loads(record[0])['workflow'] if record else None
+        if not context:
+            raise RuntimeError(f'Не определён workflow владельца публикации: {row["path"]}')
+        previous[row['path']] = dict(task=row['owner'], sha256=row['sha256'], workflow=context)
     merged = {name: dict(value, workflow=workflow) for name, value in current.items()}
     for name, value in previous.items():
         if name in merged:
             continue
-        if value.get('workflow', old.get('workflow')) != workflow:
+        if value.get('workflow') != workflow:
             merged[name] = value
             continue
         source = safe_path(out / name)
@@ -270,6 +308,7 @@ def reconcile_publications(current, out, run, state, workflow):
             sync_directory(target.parent)
         with state.db:
             state.db.execute('DELETE FROM publications WHERE path=?', (name,))
+            state.db.execute('DELETE FROM publication_context WHERE path=?', (name,))
     return merged
 
 

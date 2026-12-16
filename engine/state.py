@@ -39,6 +39,8 @@ class State:
                     PRAGMA user_version=1;
                 ''')
             self.db.row_factory = sqlite3.Row
+            self.db.execute('CREATE TABLE IF NOT EXISTS task_usage (run TEXT, key TEXT, attempt INTEGER, data TEXT, PRIMARY KEY(run,key,attempt))')
+            self.db.execute('CREATE TABLE IF NOT EXISTS publication_context (path TEXT PRIMARY KEY, workflow TEXT)')
         except BaseException:
             self.db.close()
             raise
@@ -47,6 +49,7 @@ class State:
         self.db.close()
 
     def start_run(self, run, config):
+        self.workflow = config['workflow']
         with self.db:
             self.db.execute("UPDATE runs SET status='interrupted', ended=? WHERE status IN ('running','paused')", (time.time(),))
             self.db.execute("UPDATE attempts SET status='interrupted', ended=? WHERE status='running'", (time.time(),))
@@ -79,6 +82,8 @@ class State:
         with self.db:
             self.db.execute('UPDATE attempts SET ended=?,status=?,exit_code=? WHERE run=? AND key=? AND attempt=?',
                             (time.time(), task.state, task.exit_code, run, task.key, task.attempt))
+            if task.usage:
+                self.db.execute('INSERT OR REPLACE INTO task_usage VALUES (?,?,?,?)', (run, task.key, task.attempt, json.dumps(task.usage)))
 
     def event(self, run, task, status, message):
         with self.db:
@@ -92,3 +97,4 @@ class State:
     def claim(self, path, owner, checksum):
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO publications VALUES (?,?,?)', (path, owner, checksum))
+            self.db.execute('INSERT OR REPLACE INTO publication_context VALUES (?,?)', (path, getattr(self, 'workflow', None)))

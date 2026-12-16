@@ -75,6 +75,22 @@ def inspect(config, specs):
             if name in VERSIONS:
                 program, command_text = VERSIONS[name]
                 info['tool_versions'] = {program: probe(['bash', '-c', '( ' + command_text + ' ) || true'], environment)}
+            for program, command_text in ({'SnpSift': 'SnpSift -version 2>&1'} if name == 'ann_table' else
+                                           {'picard': 'picard MarkDuplicates --version 2>&1'} if name == 'picard' else {}).items():
+                info.setdefault('tool_versions', {})[program] = probe(['bash', '-c', '( ' + command_text + ' ) || true'], environment)
+            # Java launchers can remain unchanged while their JAR is replaced.
+            # Hash their conventional adjacent installations in prepared local/Conda envs.
+            if name in ('ann_table', 'picard', 'snpeff'):
+                jars = set()
+                for entry in info['executables'].values():
+                    executable = Path(entry['path']).resolve()
+                    candidates = [executable.parent]
+                    if info.get('conda_prefix'):
+                        candidates.append(Path(info['conda_prefix']) / 'share')
+                    for directory in candidates:
+                        for pattern in ('*picard*.jar', '*snpEff*.jar', '*SnpSift*.jar', 'picard*/*.jar', 'snpeff*/*.jar', 'snpsift*/*.jar'):
+                            jars.update(directory.glob(pattern))
+                info['java_artifacts'] = {str(path): digest(path) for path in sorted(jars) if path.is_file()}
     # Optional tool version commands are part of the environment signature.
     from .config import ROOT
     for spec in specs:
@@ -107,6 +123,14 @@ def command(task, argv, config, environment):
     if config.get('pipeline', {}).get('input_dir'):
         mounts[config['pipeline']['input_dir']] = 'ro'
     mounts[config['outdir']] = 'rw'
+    # A parent bind already exposes its descendants. Preserve nested RW overrides
+    # and resolved targets outside input_dir, without O(samples) redundant mounts.
+    compact = {}
+    for path, mode in sorted(mounts.items(), key=lambda entry: (len(Path(entry[0]).parts), entry[0])):
+        parent_mode = next((compact[str(parent)] for parent in Path(path).parents if str(parent) in compact), None)
+        if parent_mode != mode:
+            compact[path] = mode
+    mounts = compact
     docker = [environment['docker'], 'run', '--rm', '--pull=never',
               '--network=bridge' if task.module.get('network') else '--network=none',
               '--name', task.container_name, '--label', 'tb-lite.engine=true',

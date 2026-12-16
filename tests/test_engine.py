@@ -406,10 +406,19 @@ class ProgressAndBenchmarkTests(Fixture):
         page = (first[0] / 'benchmark.html').read_text()
         self.assertIn('История запусков', page)
         self.assertIn('Дисковая активность', page)
+        self.assertIn('Ресурсы программ', page)
         self.assertNotIn('<script src=', page)
+        with (first[0] / 'timeline.tsv').open() as stream:
+            measured = list(csv.DictReader(stream, delimiter='\t'))
+        self.assertTrue(all(float(row['cpu_s']) >= 0 for row in measured))
+        self.assertTrue(all(row['source'] == 'local-process-tree' for row in measured))
+        self.assertTrue(all(int(row['memory_peak_bytes']) > 0 for row in measured))
         self.invoke('--resume', '--benchmark')
         self.assertEqual(len(list((self.out / 'benchmark').iterdir())), 2)
         self.assertEqual(self.state()['tasks']['restored'], 10)
+        second = next(path for path in (self.out / 'benchmark').iterdir() if path != first[0])
+        with (second / 'programs.tsv').open() as stream:
+            self.assertTrue(all(row['cpu_s'] == 'NA' for row in csv.DictReader(stream, delimiter='\t')))
 
     def test_telemetry_off_does_not_read_process_tree(self):
         from engine.scheduler import run

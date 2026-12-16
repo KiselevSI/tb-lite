@@ -37,7 +37,7 @@ TOOLS = {
     'mosdepth': ('mosdepth',), 'kraken': ('kraken2',), 'bracken': ('bracken', 'combine_bracken_outputs.py'),
     'sra': ('prefetch', 'fasterq-dump', 'vdb-config', 'vdb-validate', 'curl'),
     'sra_dump': ('fasterq-dump', 'pigz'), 'multiqc': ('multiqc',), 'shell': ('bash',),
-    'reports': ('python', 'bash', 'sort', 'gzip', 'awk'), 'ann_table': ('python', 'bcftools'),
+    'reports': ('python', 'bash', 'sort', 'gzip', 'awk'), 'ann_table': ('python', 'bcftools', 'SnpSift'),
 }
 
 # env, CPU, RAM GiB, group. Commands live in commands.py, never in Nextflow.

@@ -133,6 +133,7 @@ class Task:
     process: object = None
     work: Path | None = None
     log: object = None
+    usage: dict = field(default_factory=dict)
 
     @property
     def cpus(self):

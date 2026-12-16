@@ -19,6 +19,16 @@ if str(ROOT / 'bin') not in sys.path:
 from report_observer import Benchmark as ReportBenchmark, _tree_usage, _usage, _write_tsv, _max
 
 
+def usage_totals(records):
+    """Sum measured attempts only; NA remains distinct from a measured zero."""
+    result = dict(measured_attempts=len(records), complete_attempts=sum(bool(r.get('complete')) for r in records))
+    for field in ('cpu_s', 'memory_peak_bytes', 'read_bytes', 'write_bytes'):
+        values = [r[field] for r in records if r.get(field) is not None]
+        result[field] = (max(values) if field == 'memory_peak_bytes' else sum(values)) if values else 'NA'
+    result['measurement_sources'] = ','.join(sorted({r['source'] for r in records}))
+    return result
+
+
 class Benchmark(ReportBenchmark):
     def correct_outcome(self, phase):
         """Correct a completed dashboard if a later state write itself failed."""
@@ -107,7 +117,17 @@ class Benchmark(ReportBenchmark):
         finally:
             self.sample = sample
         attempts = [dict(row) for row in state.db.execute('SELECT * FROM attempts WHERE run=? ORDER BY started', (run,))]
-        _write_tsv(self.path / 'timeline.tsv', ('run', 'key', 'attempt', 'started', 'ended', 'status', 'exit_code', 'queue_s', 'cpus', 'memory'), attempts)
+        usage = {(row['key'], row['attempt']): json.loads(row['data']) for row in state.db.execute('SELECT * FROM task_usage WHERE run=?', (run,))}
+        usage_by_task = defaultdict(list)
+        usage_by_group = {group: defaultdict(list) for group in ('group', 'name')}
+        for (key, _), value in usage.items():
+            usage_by_task[key].append(value)
+            for group in usage_by_group:
+                usage_by_group[group][tasks[key].module[group]].append(value)
+        metrics = ('cpu_s', 'memory_peak_bytes', 'read_bytes', 'write_bytes', 'samples', 'source', 'complete', 'unavailable_reason')
+        for attempt in attempts:
+            attempt.update({field: usage.get((attempt['key'], attempt['attempt']), {}).get(field, 'NA') for field in metrics})
+        _write_tsv(self.path / 'timeline.tsv', ('run', 'key', 'attempt', 'started', 'ended', 'status', 'exit_code', 'queue_s', 'cpus', 'memory', *metrics), attempts)
         for group, filename in (('group', 'stages.tsv'), ('name', 'programs.tsv')):
             rows = defaultdict(lambda: dict(tasks=0, success=0, failed=0, skipped=0, blocked=0, restored=0, attempts=0, task_wall_sum_s=0, queue_s=0))
             for task in tasks.values():
@@ -121,8 +141,8 @@ class Benchmark(ReportBenchmark):
                 values['attempts'] += 1
                 values['task_wall_sum_s'] += max(0, (attempt['ended'] or time.time()) - attempt['started'])
                 values['queue_s'] += attempt['queue_s']
-            records = [dict(name=name, **values) for name, values in rows.items()]
-            fields = ('name', 'tasks', 'success', 'failed', 'skipped', 'blocked', 'restored', 'attempts', 'task_wall_sum_s', 'queue_s')
+            records = [dict(name=name, **values, **usage_totals(usage_by_group[group][name])) for name, values in rows.items()]
+            fields = ('name', 'tasks', 'success', 'failed', 'skipped', 'blocked', 'restored', 'attempts', 'task_wall_sum_s', 'queue_s', *usage_totals([]))
             _write_tsv(self.path / filename, fields, records)
         # Add queue/attempt data to task TSV without changing the report-only schema.
         with (self.path / 'tasks.tsv').open() as stream:
@@ -133,7 +153,8 @@ class Benchmark(ReportBenchmark):
         for row in rows:
             records = attempts_by_task[row['task']]
             row.update(attempts=len(records), queue_s=sum(a['queue_s'] for a in records),
-                       errors=sum(a['status'] == 'failed' for a in records))
+                       errors=sum(a['status'] == 'failed' for a in records),
+                       **usage_totals(usage_by_task[row['task']]))
         with (self.path / 'tasks.tsv').open('w', newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]) if rows else ['task'], delimiter='\t', lineterminator='\n')
             writer.writeheader()
@@ -143,13 +164,15 @@ class Benchmark(ReportBenchmark):
             if row['id'] == run:
                 row.update(status=phase, ended=time.time())
         tables = []
-        for title, records in (('История запусков и восстановления', history), ('Все попытки и очередь', attempts)):
+        with (self.path / 'programs.tsv').open() as stream:
+            programs = list(csv.DictReader(stream, delimiter='\t'))
+        for title, records in (('История запусков и восстановления', history), ('Ресурсы программ', programs), ('Все попытки и очередь', attempts)):
             fields = list(records[0]) if records else []
             tables.append('<section><h2>' + title + '</h2><div style="overflow:auto"><table><thead><tr>' +
                           ''.join('<th>' + html.escape(k) + '</th>' for k in fields) + '</tr></thead><tbody>' +
                           ''.join('<tr>' + ''.join('<td>' + html.escape(str(r[k])) + '</td>' for k in fields) + '</tr>' for r in records) + '</tbody></table></div></section>')
         payload = json.dumps(self.io_points).replace('<', '\\u003c')
-        extra = '''<section><h2>Дисковая активность</h2><p>Накопленные блочные операции ОС завершённых дочерних процессов и движка, не байты и не скорость NFS. Синий — чтение; оранжевый — запись.</p><svg id="engine-io" viewBox="0 0 900 180" style="width:100%;height:180px"></svg></section>'''
+        extra = '''<section><h2>Область измерений</h2><p>Общий график: движок и видимые процессы хоста. Таблицы программ: local/Conda — CPU завершённых потомков, максимум наблюдаемой суммарной RSS и RSS отдельного потомка; Docker — интервальные cgroup v2 CPU, память (включая cache) и блочный I/O. Docker-счётчики — нижние оценки до удаления контейнера. NA означает отсутствие измерения. Память программ — максимум, а не сумма; CPU/I/O — сумма измеренных попыток, включая повторы. Это не скорость NFS.</p></section><section><h2>Дисковая активность</h2><p>Накопленные блочные операции ОС завершённых дочерних процессов и движка, не байты и не скорость NFS. Синий — чтение; оранжевый — запись.</p><svg id="engine-io" viewBox="0 0 900 180" style="width:100%;height:180px"></svg></section>'''
         extra += '<script>const engineIO=' + payload + ''';const svg=document.getElementById('engine-io');let xmax=Math.max(1,...engineIO.map(p=>p[0])), ymax=Math.max(1,...engineIO.flatMap(p=>p.slice(1)));[1,2].forEach((col,i)=>{let l=document.createElementNS('http://www.w3.org/2000/svg','polyline');l.setAttribute('points',engineIO.map(p=>`${10+880*p[0]/xmax},${170-160*p[col]/ymax}`).join(' '));l.setAttribute('stroke',['#4ea5ff','#e7a549'][i]);l.setAttribute('fill','none');l.setAttribute('stroke-width','2');svg.appendChild(l)});</script>'''
         page = self.path / 'benchmark.html'
         page.write_text(page.read_text().replace('Бенчмарк отчётов', 'Бенчмарк запуска')

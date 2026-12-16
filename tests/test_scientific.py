@@ -125,6 +125,141 @@ class ScientificGraphTests(ScientificFixture):
         (out / 'is6110/paired/A/results/align.bam').unlink()
         self.assertFalse(valid_artifacts(task.artifacts))
 
+    def test_existing_input_aliases_and_conflicts(self):
+        from engine.cli import configuration, parser
+        config = self.root / 'config.yaml'
+        config.write_text(yaml.safe_dump(self.options))
+        for alias, workflow, mode in (('--samples', 'wgs', 'fastq'), ('--sra_ids', 'wgs', 'sra'),
+                                      ('--vcf_list', 'annotation', 'fastq'), ('--vcf_input', 'matrix', 'fastq')):
+            value = configuration(parser().parse_args(['--config', str(config), alias, str(self.csv)]))
+            self.assertEqual(value['workflow'], workflow)
+            self.assertEqual(value['pipeline']['input_mode'], mode)
+        with self.assertRaisesRegex(ValueError, 'Конфликт'):
+            configuration(parser().parse_args(['--input', '/different.csv', '--samples', str(self.csv)]))
+
+    def test_source_reader_locks_producer_without_touching_data(self):
+        from engine.storage import output_lock, source_lock
+        source = self.root / 'source'
+        c = dict(outdir=str(self.root / 'out'), pipeline=dict(input_dir=str(source)))
+        with output_lock(source):
+            with self.assertRaisesRegex(RuntimeError, 'Источник занят'):
+                with source_lock(c):
+                    pass
+        with source_lock(c):
+            with self.assertRaisesRegex(RuntimeError, 'занят другим'):
+                with output_lock(source):
+                    pass
+
+    def test_partial_shards_cannot_publish_success(self):
+        from engine.scientific.verify_shards import verify
+        files = []
+        for sample in ('A', 'B'):
+            path = self.root / (sample + '.vcf')
+            path.write_text('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t' + sample + '\n')
+            files.append(str(path))
+        listing, samples = self.root / 'vcfs.txt', self.root / 'samples.txt'
+        listing.write_text('\n'.join(files) + '\n')
+        samples.write_text('A\n')
+        with self.assertRaisesRegex(ValueError, 'Incomplete SNP shard cohort'):
+            verify(listing, samples)
+        samples.write_text('A\nB\n')
+        verify(listing, samples)
+
+    def test_input_hash_heartbeat_and_local_executable_identity(self):
+        from engine.scientific.inputs import input_signature
+        from engine.environments import inspect
+        tasks = plan(self.config())
+        events = []
+        input_signature(self.config(), tasks, lambda path, count: events.append((str(path), count)))
+        self.assertTrue(any(path == str(self.fq) for path, _ in events))
+        fakebin = self.root / 'bin'
+        fakebin.mkdir()
+        executable = fakebin / 'fastp'
+        executable.write_text('#!/bin/sh\necho fastp 0.test\n')
+        executable.chmod(0o755)
+        with patch.dict(os.environ, PATH=str(fakebin) + ':' + os.environ['PATH']):
+            first = inspect(self.config(), [tasks['fastp:A'].module])
+            executable.write_text('#!/bin/sh\n# changed executable, same version\necho fastp 0.test\n')
+            second = inspect(self.config(), [tasks['fastp:A'].module])
+        self.assertNotEqual(first['fastp']['executables'], second['fastp']['executables'])
+
+    def test_java_jar_changes_invalidate_environment(self):
+        from engine.environments import inspect
+        tasks = plan(self.config())
+        fakebin = self.root / 'java-tools'
+        fakebin.mkdir()
+        executable = fakebin / 'picard'
+        executable.write_text('#!/bin/sh\necho Version:0.test\n')
+        executable.chmod(0o755)
+        jar = fakebin / 'picard.jar'
+        jar.write_bytes(b'old synthetic jar')
+        with patch.dict(os.environ, PATH=str(fakebin) + ':' + os.environ['PATH']):
+            first = inspect(self.config(), [tasks['dedup:A'].module])
+            jar.write_bytes(b'new synthetic jar with same launcher/version')
+            second = inspect(self.config(), [tasks['dedup:A'].module])
+        self.assertNotEqual(first['picard']['java_artifacts'], second['picard']['java_artifacts'])
+
+    def test_docker_mounts_collapse_source_descendants_but_keep_external_target(self):
+        from engine.environments import command
+        task = plan(self.config())['fastp:A']
+        source = self.root / 'source'
+        source.mkdir()
+        outside = self.root / 'outside'
+        outside.mkdir()
+        task.external_inputs = [str(source / f'sample{i}/metrics.tsv') for i in range(2000)] + [str(outside / 'linked.tsv')]
+        task.module['external'] = []
+        task.item['reads'] = []
+        task.work, task.container_name = self.root / 'work', 'synthetic'
+        c = self.config(pipeline=dict(self.options['pipeline'], input_dir=str(source)))
+        c['input'] = None
+        argv = command(task, ['true'], c, dict(profile='docker', docker='docker', image_id='sha256:synthetic'))
+        binds = [argv[i + 1] for i, value in enumerate(argv) if value == '-v']
+        self.assertEqual(len(binds), 4)  # repository, outdir, source, external symlink target
+        self.assertIn(f'{outside}:{outside}:ro', binds)
+        self.assertNotIn('_JAVA_OPTIONS=-Xlog:perf+memops=off', argv)
+
+    def test_failed_generation_extra_publications_are_retired(self):
+        from engine.model import Task
+        from engine.storage import atomic_json, reconcile_publications
+        out = self.root / 'published'
+        out.mkdir()
+        state = State(out / 'test.sqlite')
+        self.addCleanup(state.close)
+        state.start_run('first', {'workflow': 'wgs'})
+        current = {}
+        for sample in ('A', 'B'):
+            task = Task('fastp:' + sample, dict(outputs={'public': 'public'}, publish={'public': {'path': '', 'policy': 'keep'}}), {'id': sample}, ())
+            task.work = self.root / sample
+            path = task.work / 'public/fastp' / sample / (sample + '.json')
+            path.parent.mkdir(parents=True)
+            path.write_text('{}')
+            task.artifacts = publish(task, out, 'run' + sample, state)
+            task.state = 'success'
+            if sample == 'A':
+                current = publication_manifest({task.key: task}, out)
+                atomic_json(out / '.tb-lite/last-success-publications.json', dict(workflow='wgs', files=current))
+            # B deliberately has ownership but no completed manifest (crashed run).
+        result = reconcile_publications(current, out, 'final', state, 'wgs')
+        self.assertEqual(set(result), set(current))
+        self.assertFalse((out / 'fastp/B/B.json').exists())
+        self.assertTrue((out / '.tb-lite/history/final/retired/fastp/B/B.json').exists())
+        self.assertIsNone(state.owner('fastp/B/B.json'))
+
+    def test_sigterm_during_input_hash_records_interrupted(self):
+        import signal
+        from engine.scheduler import run
+        c = self.config(benchmark={'enabled': True})
+        tasks = plan(c)
+        def terminate(*args):
+            os.kill(os.getpid(), signal.SIGTERM)
+        with patch('engine.scientific.inputs.input_signature', side_effect=terminate):
+            with self.assertRaises(KeyboardInterrupt):
+                run(c, tasks, {})
+        out = Path(c['outdir'])
+        self.assertEqual(json.loads((out / '.tb-lite/run.json').read_text())['phase'], 'interrupted')
+        self.assertEqual(json.loads((out / '.tb-lite/status.json').read_text())['phase'], 'interrupted')
+        self.assertTrue(next((out / 'benchmark').glob('*/benchmark.html')).is_file())
+
 
 class RealReportAdapters(unittest.TestCase):
     def test_existing_functions_under_common_scheduler_and_resume(self):
@@ -239,4 +374,55 @@ sys.exit(main())
         recovery = json.loads((out / '.tb-lite/recovery.json').read_text())
         self.assertGreater(recovery['restored'], 100)
         self.assertEqual(recovery['invalid'], 0)
+        # A new generation with only rejected samples must not expose old passed
+        # samples or an obsolete final table to the standalone report reader.
+        self.csv.write_text(f'sample,fastq_1\nD,{self.fq}\nE,{bad}\n')
+        retired = subprocess.run(argv + ['--resume', '--outdir', str(out)], cwd=ROOT, env=environment,
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(retired.returncode, 0, retired.stderr)
+        self.assertFalse((out / 'Reports/general/FINAL_TABLE.xlsx').exists())
+        self.assertFalse((out / 'vcf/A/A.vcf.gz').exists())
+        self.assertTrue(list((out / '.tb-lite/history').glob('*/retired/Reports/general/FINAL_TABLE.xlsx')))
+        from engine.scientific.sources import inventory
+        self.assertEqual(inventory(out)['samples'], [])
+        manifest = json.loads((out / '.tb-lite/publications.json').read_text())['files']
+        self.assertFalse(any(path.startswith('vcf/') for path in manifest))
+        self.assertTrue((out / 'fastp/D/D.fastp.json').is_file())
         # This is an external-tool contract test; it is not biological parity evidence.
+
+
+class ScientificSRA(ScientificFixture):
+    def test_sra_layouts_expected_skips_technical_failure_and_retry_exhaustion(self):
+        from engine.environments import inspect
+        from engine.scheduler import run
+        fakebin = self.root / 'sra-fakes'
+        fakebin.mkdir()
+        script = fakebin / 'fake.py'
+        shutil.copyfile(ROOT / 'tests/scientific_fake_tools.py', script)
+        script.chmod(0o755)
+        for name in ('prefetch', 'fasterq-dump', 'vdb-config', 'vdb-validate', 'pigz', 'sleep'):
+            (fakebin / name).symlink_to(script)
+        accessions = self.root / 'accessions.txt'
+        accessions.write_text(''.join(f'SRR{i}\n' for i in range(1, 9)))
+        c = self.config(input=str(accessions), pipeline=dict(self.options['pipeline'], input_mode='sra'),
+                        errors={'strategy': 'ignore'})
+        tasks = {key: task for key, task in plan(c).items()
+                 if task.module['adapter'].startswith('sra_') or task.module['adapter'] in ('validate_raw', 'diagnostics')}
+        # Diagnostics normally also consume later QC decisions; limit this test
+        # graph to the original input subworkflow without mocking its adapters.
+        tasks['diagnostics:cohort'].needs = tuple(key for key in tasks['diagnostics:cohort'].needs if key in tasks)
+        environment = dict(PATH=str(fakebin) + ':' + str(Path(sys.executable).parent) + ':' + os.environ['PATH'])
+        with patch.dict(os.environ, environment):
+            self.assertEqual(run(c, tasks, inspect(c, [t.module for t in tasks.values()])), 1)
+        for sid in ('SRR1', 'SRR2'):
+            self.assertEqual(tasks[f'validate_raw:{sid}'].state, 'success')
+        for sid, reason in (('SRR3', 'read_quality_length_mismatch'), ('SRR4', 'unsupported_layout'),
+                            ('SRR5', 'unsupported_layout'), ('SRR8', 'sra_file_not_found')):
+            self.assertEqual(tasks[f'sra_dump:{sid}'].state, 'skipped')
+            path = Path(tasks[f'sra_layout:{sid}'].artifacts['data']['path']) / 'decision.json'
+            self.assertEqual(json.loads(path.read_text())['diagnostic'][1], reason)
+        self.assertEqual(tasks['sra_layout:SRR6'].state, 'failed')
+        self.assertEqual(tasks['sra_prefetch:SRR7'].attempt, 3)
+        self.assertEqual(tasks['sra_prefetch:SRR7'].state, 'failed')
+        diagnostic = Path(c['outdir']) / 'Reports/general/unsupported_sra_layout.txt'
+        self.assertIn('SRR5\tunsupported_layout\t0', diagnostic.read_text())

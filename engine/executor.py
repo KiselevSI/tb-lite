@@ -55,6 +55,10 @@ def start(task, config, tasks, env_info, run_work, logs, lock_fds=()):
     worker_config = dict(argv=argv, locks=list(lock_fds), parent=os.getpid(),
                          cleanup=[env_info['docker'], 'rm', '-f', task.container_name] if env_info['profile'] == 'docker' else None,
                          cleanup_guard=None, failure=str(metadata / 'supervisor-failure.json'))
+    if config['benchmark']['enabled']:
+        worker_config['measure'] = dict(output=str(metadata / 'usage.json'), interval=config['benchmark']['interval'],
+                                       docker=env_info.get('docker') if env_info['profile'] == 'docker' else None,
+                                       container=task.container_name)
     task.cleanup_guard = None
     if env_info['profile'] == 'docker':
         guard = safe_path(Path(config['outdir']) / '.tb-lite/cleanup' / (task.container_name + '.json'))

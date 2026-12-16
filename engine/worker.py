@@ -38,9 +38,15 @@ def main(path):
     if os.getppid() != config['parent']:
         return 130
     process = subprocess.Popen(config['argv'], start_new_session=True, pass_fds=tuple(config['locks']))
+    meter = None
     code = None
     try:
+        if config.get('measure'):
+            from task_usage import TaskUsage
+            meter = TaskUsage(process, config['measure'])
         while process.poll() is None and not interrupted:
+            if meter:
+                meter.sample()
             time.sleep(0.03)
         code = process.poll()
     finally:
@@ -58,6 +64,11 @@ def main(path):
         except ProcessLookupError:
             pass
         process.wait()
+        if meter:
+            try:
+                meter.finish()
+            except OSError as exc:
+                print(f'Task telemetry unavailable: {exc}', file=sys.stderr)
         if config['cleanup']:
             try:
                 remove_container(config['cleanup'])

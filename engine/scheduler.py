@@ -23,7 +23,7 @@ from .progress import Display, HostMetrics, snapshot
 from .resources import Resources
 from .resume import code_signature, fingerprint, restore
 from .state import State
-from .storage import atomic_json, atomic_text, cleanup, digest, output_lock, publish, safe_path, valid_artifacts, publication_manifest, reconcile_publications
+from .storage import atomic_json, atomic_text, cleanup, digest, output_lock, source_lock, publish, safe_path, valid_artifacts, publication_manifest, reconcile_publications
 
 
 class TaskFailure(RuntimeError):
@@ -40,7 +40,13 @@ def run(config, tasks, environments, resume=False):
     code = code_signature()
     input_hash = digest(config['input']) if config.get('input') else ''
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8]
-    with output_lock(out) as lock_fds:
+    with source_lock(config) as source_fds, output_lock(out) as output_fds:
+        lock_fds = source_fds + output_fds
+        for task in tasks.values():
+            if task.module.get('adapter') == 'source':
+                from .scientific.sources import inventory
+                if inventory(Path(config['pipeline']['input_dir'])) != task.module['sources']:
+                    raise RuntimeError('Источник изменился после построения плана; повторите команду')
         marker = out / '.tb-lite/engine.json'
         if marker.exists():
             metadata = json.loads(safe_path(marker).read_text())
@@ -68,6 +74,9 @@ def run(config, tasks, environments, resume=False):
         with_state = State(out / '.tb-lite/state.sqlite')
         started = time.monotonic()
         meter = None
+        def interrupted(signum, frame):
+            raise KeyboardInterrupt(f'Сигнал {signum}')
+        signal_handlers = {signum: signal.signal(signum, interrupted) for signum in (signal.SIGINT, signal.SIGTERM)}
         try:
             atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, 'running',
                         started, ['Подготовка состояния и проверка восстановления'], None, HostMetrics().read(out)))
@@ -105,6 +114,8 @@ def run(config, tasks, environments, resume=False):
             raise
         finally:
             with_state.close()
+            for signum, previous in signal_handlers.items():
+                signal.signal(signum, previous)
 
 
 def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter):
@@ -130,7 +141,20 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
 
     if config['workflow'] not in ('demo', 'custom'):
         from .scientific.inputs import input_signature
-        input_hash = input_signature(config, tasks)
+        hash_updated, hash_bytes = 0, 0
+        def hash_progress(path, count):
+            nonlocal hash_updated, hash_bytes
+            hash_bytes += count
+            now = time.monotonic()
+            if now - hash_updated < config['display']['refresh_interval']:
+                return
+            hash_updated = now
+            message = f'Проверка SHA-256 входов: {hash_bytes / 1024**3:.2f} GiB · {Path(path).name}'
+            atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, phase,
+                        started, [message], recovery, host.read(out)))
+            if meter:
+                meter.sample(tasks)
+        input_hash = input_signature(config, tasks, hash_progress)
 
     def event(task, message=''):
         events.append(f'{datetime.now().strftime("%H:%M:%S")} {task.key} {task.state} {message}')
@@ -169,13 +193,6 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
         state.save(task)
     atomic_json(out / '.tb-lite/recovery.json', recovery)
-    signal_handlers = {}
-
-    def interrupted(signum, frame):
-        raise KeyboardInterrupt(f'Сигнал {signum}')
-
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        signal_handlers[signum] = signal.signal(signum, interrupted)
     last_update = 0
 
     def save_status(display, force=False):
@@ -202,6 +219,9 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                     task.finished = time.monotonic()
                     budget.release(task.cpus, task.memory)
                     task.state = 'failed'
+                    usage_path = task.work / '.engine/usage.json'
+                    if config['benchmark']['enabled'] and usage_path.is_file():
+                        task.usage = json.loads(usage_path.read_text())
                     supervisor_failure = task.work / '.engine/supervisor-failure.json'
                     if supervisor_failure.exists():
                         raise RuntimeError(json.loads(supervisor_failure.read_text())['fatal'])
@@ -272,6 +292,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         continue
                     task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
                     task.attempt += 1
+                    task.usage = {}
                     task.started, task.finished = time.monotonic(), None
                     task.first_started = task.first_started or task.started
                     task.state = 'running'
@@ -318,6 +339,10 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                     stopped.append(task)
         for task in stopped:
             try:
+                usage_path = task.work / '.engine/usage.json' if task.work else None
+                if meter and usage_path and usage_path.is_file():
+                    task.usage = json.loads(usage_path.read_text())
+                    task.usage['complete'] = False
                 state.attempt_end(run_id, task)
                 event(task, task.reason)
             except BaseException as write_error:
@@ -335,8 +360,6 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             raise
         print(str(exc) or 'Запуск прерван; используйте --resume', file=sys.stderr)
     finally:
-        for signum, previous in signal_handlers.items():
-            signal.signal(signum, previous)
         try:
             versions = {'tb-lite-engine': __version__}
             for task in tasks.values():
