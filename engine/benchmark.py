@@ -68,7 +68,7 @@ class Benchmark(ReportBenchmark):
                         'skipped': 'пропущено', 'blocked': 'нет входов', 'cancelled': 'прервано', 'pending': 'очередь'}
         # ReportBenchmark.finish calls self.sample again; use engine tasks for that call.
         self.sample(tasks, final=True)
-        adapter = {k: SimpleNamespace(label=t.module['label'], state=translations.get(t.state, t.state),
+        adapter = {k: SimpleNamespace(label=f"{t.module['label']} · {t.item['id']}", state=translations.get(t.state, t.state),
                     started=t.started, finished=t.finished, restored=t.state == 'restored', exit_code=t.exit_code)
                    for k, t in tasks.items()}
         sample = self.sample
@@ -123,4 +123,8 @@ class Benchmark(ReportBenchmark):
         extra = '''<section><h2>Дисковая активность</h2><p>Накопленные блочные операции ОС завершённых дочерних процессов и движка, не байты и не скорость NFS. Синий — чтение; оранжевый — запись.</p><svg id="engine-io" viewBox="0 0 900 180" style="width:100%;height:180px"></svg></section>'''
         extra += '<script>const engineIO=' + payload + ''';const svg=document.getElementById('engine-io');let xmax=Math.max(1,...engineIO.map(p=>p[0])), ymax=Math.max(1,...engineIO.flatMap(p=>p.slice(1)));[1,2].forEach((col,i)=>{let l=document.createElementNS('http://www.w3.org/2000/svg','polyline');l.setAttribute('points',engineIO.map(p=>`${10+880*p[0]/xmax},${170-160*p[col]/ymax}`).join(' '));l.setAttribute('stroke',['#4ea5ff','#e7a549'][i]);l.setAttribute('fill','none');l.setAttribute('stroke-width','2');svg.appendChild(l)});</script>'''
         page = self.path / 'benchmark.html'
-        page.write_text(page.read_text().replace('</body>', ''.join(tables) + extra + '</body>'))
+        page.write_text(page.read_text().replace('Бенчмарк отчётов', 'Бенчмарк запуска')
+                        .replace('Сборка отчётов', 'Запуск TB-Lite')
+                        .replace('Новая сборка', 'Новый запуск')
+                        .replace('<th>Отчёт</th>', '<th>Задача</th>')
+                        .replace('</body>', ''.join(tables) + extra + '</body>'))
