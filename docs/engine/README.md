@@ -63,7 +63,7 @@ YAML-ключи, неверные типы, циклы, неизвестные �
 | input, outdir, config, profile, machine-profile | Вход, расположение и настройки |
 | max-cpus, max-memory, max-jobs | Суммарный резерв активных задач; max-jobs необязателен |
 | min-free-disk, keep-temp | Пауза новых задач при нехватке места; сохранение временных |
-| error-strategy, max-retries | Глобальная политика с переопределением в модуле |
+| error-strategy, max-retries | Глобальная политика demo/custom DAG; у научного приложения фиксированы две попытки и остановка после ошибки, см. scientific.md |
 | resume | Проверка результатов, входов, значимых настроек, среды, кода и зависимостей |
 | batch-size, resume-from | Последовательные WGS/SRA батчи и проверяемый пропуск готовых ранних батчей |
 | progress auto/compact/detailed, no-progress, no-color | Панель производителя |

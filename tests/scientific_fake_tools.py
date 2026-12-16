@@ -49,7 +49,13 @@ elif name == 'vdb-config':
     print('NCBI_SETTINGS = ""')
 elif name == 'prefetch':
     sid = args[-1]
-    if sid == 'SRR7':
+    calls = None
+    if os.environ.get('FAKE_PREFETCH_LOG'):
+        calls = Path(os.environ['FAKE_PREFETCH_LOG'])
+        with calls.open('a') as stream:
+            stream.write(sid + '\n')
+    if sid == 'SRR7' and not (calls and os.environ.get('FAKE_PREFETCH_FAIL_FIRST') == '1'
+                             and calls.read_text().splitlines().count(sid) > 1):
         sys.exit(1)
     Path(sid).mkdir(exist_ok=True)
     if sid != 'SRR8':

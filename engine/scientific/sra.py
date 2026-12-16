@@ -1,4 +1,4 @@
-"""SRA adapters, including the legacy download retry and supported-layout rules."""
+"""SRA adapters; the scheduler alone owns retries for failed task attempts."""
 import json
 
 from .commands import dep, one, q
@@ -23,13 +23,11 @@ def script(b):
     b.cmd('cp', settings, 'user-settings.mkfg')
     b.raw('export NCBI_SETTINGS="$PWD/user-settings.mkfg"')
     if op == 'sra_prefetch':
-        b.raw('delay=30; ok=0\nfor attempt in {1..8}; do\n'
-              f'  if prefetch {q(s)}; then ok=1; break; fi\n'
-              '  if (( attempt < 8 )); then sleep "$delay"; delay=$((delay * 2)); ((delay <= 300)) || delay=300; fi\n'
-              'done\n((ok)) || exit 1')
+        # No nested retry loop: one invocation per recorded engine attempt.
+        b.cmd('prefetch', s)
         b.raw(f'vdb-validate {q(s)} > vdb-validate_result.txt 2>&1 || {{ cat vdb-validate_result.txt >&2; exit 1; }}')
         b.raw('if grep -q "checksums missing" vdb-validate_result.txt; then\n'
-              f'  curl --silent --fail --location --retry 3 --retry-delay 60 {q("https://locate.ncbi.nlm.nih.gov/sdl/2/retrieve?filetype=run&acc=" + s)} > expected.json\n'
+              f'  curl --silent --fail --location --retry 0 {q("https://locate.ncbi.nlm.nih.gov/sdl/2/retrieve?filetype=run&acc=" + s)} > expected.json\n'
               f'  md5sum {q(s)}/* | cut -d " " -f 1 > actual.md5\n'
               '  grep -q -F -f actual.md5 expected.json || { echo "SRA checksum mismatch" >&2; exit 1; }\nfi')
         b.collect(q(s), 'products')

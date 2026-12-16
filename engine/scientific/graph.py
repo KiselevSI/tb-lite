@@ -37,14 +37,16 @@ def build(config):
         spec = dict(name=name, adapter=op, label=name, group=group, inputs={},
                     outputs={'data': 'products', 'public': 'public', 'meta': 'metadata'},
                     dependencies=list(dict.fromkeys(t.module['name'] for t in needs)),
-                    environment=env, resources=resources, error_strategy='inherit',
+                    # The scientific application has one bounded failure policy:
+                    # initial execution + one retry, then stop with an error.
+                    environment=env, resources=resources, error_strategy='retry_terminate', max_retries=1,
                     publish={'public': {'path': '', 'policy': 'keep'}}, enabled=True,
                     command=['bash', 'scientific-command.sh'], code=code,
                     scope='item' if item in items else 'cohort', join=join,
                     condition=condition, external=[p[k] for k in assets if p[k]],
                     max_forks=2 if op == 'kraken' else 6 if gib == 8 else 12, **extra)
         if op == 'sra_prefetch':
-            spec.update(error_strategy='retry_ignore', max_retries=2, network=True)
+            spec['network'] = True
         if op == 'sra_settings':
             spec['network'] = True
         if op in ('reference_index', 'freebayes'):

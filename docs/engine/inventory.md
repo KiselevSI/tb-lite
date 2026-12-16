@@ -5,6 +5,11 @@
 `legacy/nextflow/`. Реализация нового графа — `engine/scientific/`.
 Фактические проверки отделены от наличия адаптеров в [validation.md](validation.md).
 
+После первого пользовательского запуска политика ошибок нового приложения
+изменена по явному запросу: все научные этапы имеют две попытки всего, затем
+останавливают запуск с ошибкой. Вложенные повторы SRA удалены. Это отличие
+от сохранённого Nextflow, а не изменение научных фильтров или публикаций.
+
 Историческая исходная точка первого задания: ветка `codex/batch-reports`, HEAD `c47f8db`, перед началом — два
 локальных коммита (`c88aa76`, `c47f8db`). Их diff: 17 файлов, 1741 добавление,
 100 удалений. Рабочие правки пользователя сохранены; научные настройки не менялись.
@@ -20,7 +25,7 @@ Conda Python имеет окружение отчётов, но исходно �
 | Вход / режим | Данные и настройки | Публикация | Новый движок / проверка |
 |---|---|---|---|
 | `main.nf` FASTQ → `workflows/tblite.nf` | `--input`/`--samples`, CSV sample,fastq_1,fastq_2; gzip, SE/PE | WGS дерево ниже | `--workflow wgs`: реализован, сквозной искусственный тест команд/публикаций |
-| `main.nf` SRA | `--sra_ids`, dedup/comments; layout detector | WGS + unsupported layout list | `wgs --input-mode sra`: 8 искусственных случаев SE/PE/skip/error/retry; загрузки NCBI не выполнялись |
+| `main.nf` SRA | `--sra_ids`, dedup/comments; layout detector | WGS + unsupported layout list | `wgs --input-mode sra`: искусственные SE/PE/skip/error/retry; реальный пользовательский запуск дошёл до mosdepth. У всех этапов нового приложения две попытки, затем ошибка; сквозной паритет ещё не подтверждён |
 | `main.nf --vcf_annotation_only` | `--vcf_list` sample,vcf; один sample на VCF | annotate_vcf + versions.txt | `--workflow annotation`: реальные bcftools/SnpEff Docker на искусственном VCF, exit 0 |
 | `batch_reports.nf` | Готовый `--outdir`, фиксированные glob/checkIfExists | Reports, MultiQC, SNP DB final; fallback shards | `--workflow reports`: функции таблиц проверены против standalone; MultiQC — искусственный контракт |
 | `batch_reports.nf -entry SNP_DB_ONLY` | shards, иначе annotate_vcf | Reports/tb-platform/snp, fallback rebuilt shards | `--workflow snp-db`: финализация и fallback реализованы |

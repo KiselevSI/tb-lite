@@ -61,6 +61,33 @@ class ScientificFixture(unittest.TestCase):
 
 
 class ScientificGraphTests(ScientificFixture):
+    def test_all_scientific_stages_fail_after_two_attempts(self):
+        import sqlite3
+        from contextlib import closing
+        from engine.scheduler import run
+        # A saved/custom generic error policy cannot make the application ignore
+        # failures or accidentally multiply its retry count.
+        for key in ('reference_fai:cohort', 'fastp:A', 'report_final:cohort'):
+            with self.subTest(key=key):
+                c = self.config(outdir=str(self.root / key.replace(':', '-')),
+                                errors={'strategy': 'ignore', 'max_retries': 99})
+                tasks = plan(c)
+                self.assertEqual({(t.module['error_strategy'], t.module['max_retries']) for t in tasks.values()},
+                                 {('retry_terminate', 1)})
+                task = tasks[key]
+                task.needs = ()
+                environment = {task.module['environment']: dict(profile='local', python=sys.executable, version='synthetic')}
+                # Only inject a failing subprocess; no scientific input/tool is run.
+                with patch('engine.scientific.commands.prepare', return_value=[sys.executable, '-c', 'raise SystemExit(19)']), \
+                     patch('engine.scientific.graph.skip_reason', return_value=''):
+                    self.assertEqual(run(c, {key: task}, environment), 1)
+                self.assertEqual((task.state, task.attempt), ('failed', 2))
+                out = Path(c['outdir'])
+                with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
+                    self.assertEqual(db.execute('SELECT attempt, exit_code FROM attempts ORDER BY attempt').fetchall(), [(1, 19), (2, 19)])
+                self.assertIn('Попытка 2/2', (out / 'logs/error.log').read_text())
+                self.assertEqual(json.loads((out / '.tb-lite/status.json').read_text())['phase'], 'failed')
+
     def test_mosdepth_publication_with_prepared_programs(self):
         # Opt-in real-tool regression: a generated 100-base reference and one
         # aligned read, never a user's BAM/reference or a pipeline invocation.
@@ -535,7 +562,34 @@ sys.exit(main())
 
 
 class ScientificSRA(ScientificFixture):
-    def test_batch_boundary_preserves_retry_ignore_and_verified_resume_from(self):
+    def test_prefetch_calls_twice_at_most_with_no_nested_retries(self):
+        from engine.environments import inspect
+        from engine.scheduler import run
+        fakebin = self.root / 'sra-fakes'
+        fakebin.mkdir()
+        script = fakebin / 'fake.py'
+        shutil.copyfile(ROOT / 'tests/scientific_fake_tools.py', script)
+        script.chmod(0o755)
+        for name in ('prefetch', 'fasterq-dump', 'vdb-config', 'vdb-validate'):
+            (fakebin / name).symlink_to(script)
+        accessions = self.root / 'accessions.txt'
+        accessions.write_text('SRR7\n')
+        for recover in (False, True):
+            with self.subTest(recover=recover):
+                calls = self.root / f'prefetch-{recover}.txt'
+                c = self.config(input=str(accessions), outdir=str(self.root / f'retry-{recover}'),
+                                pipeline=dict(self.options['pipeline'], input_mode='sra'))
+                tasks = {key: task for key, task in plan(c).items()
+                         if task.module['adapter'] in ('sra_settings', 'sra_prefetch')}
+                environment = dict(PATH=str(fakebin) + ':' + str(Path(sys.executable).parent) + ':' + os.environ['PATH'],
+                                   FAKE_PREFETCH_LOG=str(calls), FAKE_PREFETCH_FAIL_FIRST='1' if recover else '0')
+                with patch.dict(os.environ, environment):
+                    self.assertEqual(run(c, tasks, inspect(c, [t.module for t in tasks.values()])), 0 if recover else 1)
+                self.assertEqual(calls.read_text().splitlines(), ['SRR7', 'SRR7'])
+                self.assertEqual(tasks['sra_prefetch:SRR7'].attempt, 2)
+                self.assertEqual(tasks['sra_prefetch:SRR7'].state, 'success' if recover else 'failed')
+
+    def test_custom_batch_policy_preserves_retry_ignore_and_verified_resume_from(self):
         from engine.environments import inspect
         from engine.scheduler import run
         fakebin = self.root / 'sra-fakes'
@@ -552,6 +606,10 @@ class ScientificSRA(ScientificFixture):
             tasks = {key: task for key, task in plan(c).items()
                      if task.module['adapter'].startswith('sra_') or task.module['adapter'] in ('validate_raw', 'diagnostics')}
             for task in tasks.values():
+                # Test the generic scheduler's custom ignore-policy contract;
+                # the production scientific graph now always stops on failure.
+                if task.module['adapter'] == 'sra_prefetch':
+                    task.module['error_strategy'] = 'retry_ignore'
                 if task.module['adapter'] == 'diagnostics':
                     task.needs = tuple(key for key in task.needs if key in tasks)
             return tasks
@@ -561,7 +619,7 @@ class ScientificSRA(ScientificFixture):
             environments = inspect(c, [t.module for t in tasks.values()])
             self.assertEqual(run(c, tasks, environments), 1)
             self.assertEqual(tasks['validate_raw:SRR1'].state, 'success')
-            self.assertEqual(tasks['sra_prefetch:SRR7'].attempt, 3)
+            self.assertEqual(tasks['sra_prefetch:SRR7'].attempt, 2)
             c['pipeline']['resume_from'] = 2
             restored = input_tasks()
             self.assertEqual(run(c, restored, environments, resume=True), 1)
@@ -586,6 +644,10 @@ class ScientificSRA(ScientificFixture):
                         errors={'strategy': 'ignore'})
         tasks = {key: task for key, task in plan(c).items()
                  if task.module['adapter'].startswith('sra_') or task.module['adapter'] in ('validate_raw', 'diagnostics')}
+        # Keep independent layout cases observable in this artificial cohort.
+        # Production's two-attempt terminate policy is tested separately above.
+        for task in tasks.values():
+            task.module['error_strategy'] = 'retry_ignore'
         # Diagnostics normally also consume later QC decisions; limit this test
         # graph to the original input subworkflow without mocking its adapters.
         tasks['diagnostics:cohort'].needs = tuple(key for key in tasks['diagnostics:cohort'].needs if key in tasks)
@@ -600,7 +662,7 @@ class ScientificSRA(ScientificFixture):
             path = Path(tasks[f'sra_layout:{sid}'].artifacts['data']['path']) / 'decision.json'
             self.assertEqual(json.loads(path.read_text())['diagnostic'][1], reason)
         self.assertEqual(tasks['sra_layout:SRR6'].state, 'failed')
-        self.assertEqual(tasks['sra_prefetch:SRR7'].attempt, 3)
+        self.assertEqual(tasks['sra_prefetch:SRR7'].attempt, 2)
         self.assertEqual(tasks['sra_prefetch:SRR7'].state, 'failed')
         diagnostic = Path(c['outdir']) / 'Reports/general/unsupported_sra_layout.txt'
         self.assertIn('SRR5\tunsupported_layout\t0', diagnostic.read_text())
