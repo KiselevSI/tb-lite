@@ -1,0 +1,4 @@
+# Host budgets, independent of --profile local|conda|docker.
+resources:
+  max_cpus: 4
+  max_memory: 2GB

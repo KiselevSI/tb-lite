@@ -1,0 +1,32 @@
+workflow: demo
+stage_file: stages/demo.yaml
+profile: local
+machine_profile: local
+input: null
+outdir: null
+resources:
+  max_cpus: 4
+  max_memory: 2GB
+  max_jobs: null
+storage:
+  min_free_disk: 100MB
+  keep_temp: false
+errors:
+  strategy: terminate
+  max_retries: 1
+display:
+  mode: auto
+  refresh_interval: 1
+  colors: true
+  enabled: true
+benchmark:
+  enabled: false
+  interval: 5
+reports:
+  skip: false
+settings: {}
+environments:
+  python:
+    executable: null
+    conda_prefix: null
+    image: null

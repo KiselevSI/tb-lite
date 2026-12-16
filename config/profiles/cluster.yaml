@@ -1,0 +1,6 @@
+# Conservative starting budget. This is NOT a cluster executor or NFS certification.
+resources:
+  max_cpus: 4
+  max_memory: 2GB
+storage:
+  min_free_disk: 1GB

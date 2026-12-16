@@ -1,0 +1,3 @@
+# Host engine dependencies, verified locally; no scientific module image changes.
+PyYAML==6.0.1
+rich==13.7.1

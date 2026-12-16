@@ -1,0 +1,9 @@
+workflow: demo
+stage_file: ../stages/demo.yaml
+profile: local
+machine_profile: local
+resources:
+  max_cpus: 4
+  max_memory: 2GB
+settings:
+  delay: 0.1
