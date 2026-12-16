@@ -19,12 +19,17 @@ def run(payload):
         directory.mkdir(parents=True, exist_ok=True)
     # Each dependency owns distinct outputs. Copy only its declared files into this task.
     for dep in payload['dependencies']:
-        products, public = Path(dep['data']), Path(dep['public']) / 'Reports'
+        products, public = Path(dep['data']), Path(dep['public'])
         for path in products.iterdir():
             if path.is_file():
                 shutil.copyfile(path, path.name)
-        if public.exists():
-            shutil.copytree(public, stage, dirs_exist_ok=True)
+        for member in dep['files']:
+            relative = Path(member)
+            if relative.parts[0] != 'Reports':
+                raise ValueError(f'Unexpected report dependency: {member}')
+            target = stage / relative.relative_to('Reports')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(public / relative, target)
     p = payload['pipeline']
     c = SimpleNamespace(input_dir=Path(payload['input_dir']), outdir=Path(payload['outdir']) / 'Reports',
         platform=stage / 'tb-platform', general=stage / 'general',

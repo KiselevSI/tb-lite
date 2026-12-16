@@ -1,7 +1,7 @@
 """SRA adapters; the scheduler alone owns retries for failed task attempts."""
 import json
 
-from .commands import dep, one, q
+from .commands import dep, files, one, q
 
 
 def script(b):
@@ -30,10 +30,13 @@ def script(b):
               f'  curl --silent --fail --location --retry 0 {q("https://locate.ncbi.nlm.nih.gov/sdl/2/retrieve?filetype=run&acc=" + s)} > expected.json\n'
               f'  md5sum {q(s)}/* | cut -d " " -f 1 > actual.md5\n'
               '  grep -q -F -f actual.md5 expected.json || { echo "SRA checksum mismatch" >&2; exit 1; }\nfi')
-        b.collect(q(s), 'products')
+        if 'sra' in b.p['publish_intermediates']:
+            b.collect(q(s) + '/*.sra', f'public/sra/{s}')
+        else:
+            b.collect(q(s), 'products')
         return
     prefetched = dep(task, tasks, 'sra_prefetch')
-    sras = list(__import__('pathlib').Path(prefetched.artifacts['data']['path']).rglob('*.sra'))
+    sras = files(prefetched, '*.sra')
     if not sras:
         if op != 'sra_layout':
             raise ValueError(f'{s}: no SRA file')

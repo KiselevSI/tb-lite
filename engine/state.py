@@ -41,6 +41,7 @@ class State:
             self.db.row_factory = sqlite3.Row
             self.db.execute('CREATE TABLE IF NOT EXISTS task_usage (run TEXT, key TEXT, attempt INTEGER, data TEXT, PRIMARY KEY(run,key,attempt))')
             self.db.execute('CREATE TABLE IF NOT EXISTS publication_context (path TEXT PRIMARY KEY, workflow TEXT)')
+            self.db.execute('CREATE TABLE IF NOT EXISTS batch_checkpoints (number INTEGER PRIMARY KEY, payload TEXT)')
         except BaseException:
             self.db.close()
             raise
@@ -71,6 +72,24 @@ class State:
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?)',
                             (task.key, task.fingerprint, task.state, json.dumps(task.artifacts), task.reason))
+
+    def batch_checkpoint(self, number):
+        row = self.db.execute('SELECT payload FROM batch_checkpoints WHERE number=?', (number,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_batch_checkpoint(self, number, payload):
+        # A committed receipt must precede every destructive cleanup operation.
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO batch_checkpoints VALUES (?,?)', (number, json.dumps(payload)))
+            self.db.executemany('INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?)',
+                [(key, value['fingerprint'], value['status'], json.dumps(value['artifacts']), value['reason'])
+                 for key, value in payload['tasks'].items()])
+
+    def forget_batch_checkpoint(self, number, keys):
+        with self.db:
+            self.db.executemany("UPDATE tasks SET status='pending', fingerprint='', artifacts='{}', reason='' WHERE key=?",
+                                [(key,) for key in keys])
+            self.db.execute('DELETE FROM batch_checkpoints WHERE number=?', (number,))
 
     def attempt_start(self, run, task):
         with self.db:

@@ -176,6 +176,13 @@ def publish(task, out, run, state):
                     dest = safe_path(out / relative)
                     _publish_file(source / member, dest, relative, checksum, task, out, run, state)
                     published[relative] = checksum
+            if task.module.get('adapter') and alias == 'public' and spec and not spec['path']:
+                # Scientific consumers use the exact publication manifest. Keep
+                # one durable copy in results instead of duplicating it in cache.
+                artifacts[alias] = dict(path=str(out), sha256=tree_digest(published), kind='publications',
+                                        files=published, publications=published, published=bool(published))
+                shutil.rmtree(source)
+                continue
             # Retain exact declared intermediates for resume, outside disposable work.
             # Unique run paths keep earlier attempts intact and avoid replacing a live cache.
             import hashlib
@@ -235,11 +242,22 @@ def publish(task, out, run, state):
     return artifacts
 
 
-def valid_artifacts(artifacts):
+def valid_artifacts(artifacts, *, allow_pruned=False):
     try:
         for value in artifacts.values():
+            if value.get('pruned'):
+                if not allow_pruned:
+                    return False
+                continue
             path = safe_path(value['path'])
-            if value.get('kind') == 'directory':
+            if value.get('kind') == 'publications':
+                if tree_digest(value['files']) != value['sha256'] or value['files'] != value['publications']:
+                    return False
+                for name, checksum in value['files'].items():
+                    member = safe_path(path / name)
+                    if not member.is_relative_to(path) or not member.is_file() or digest(member) != checksum:
+                        return False
+            elif value.get('kind') == 'directory':
                 if not path.is_dir() or tree_files(path) != value['files'] or tree_digest(value['files']) != value['sha256']:
                     return False
                 # Cache path is OUT/.tb-lite/cache/RUN/TASK/ALIAS.
@@ -261,7 +279,7 @@ def publication_manifest(tasks, out):
         if task.state not in ('success', 'restored'):
             continue
         for artifact in task.artifacts.values():
-            if artifact.get('kind') == 'directory':
+            if artifact.get('kind') in ('directory', 'publications'):
                 for name, checksum in artifact.get('publications', {}).items():
                     result[name] = dict(task=task.key, sha256=checksum)
             elif artifact['published']:

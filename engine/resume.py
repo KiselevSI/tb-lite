@@ -16,7 +16,10 @@ def code_signature():
 def fingerprint(task, config, tasks, environment, code, input_hash):
     module = {k: v for k, v in task.module.items() if k not in ('label', 'group')}
     scripts = {str((ROOT / p).resolve()): digest(ROOT / p) for p in module.get('code', [])}
-    dependencies = {key: {'fingerprint': tasks[key].fingerprint, 'artifacts': tasks[key].artifacts}
+    # Pruning is a storage lifecycle event, not a change to the output content.
+    dependencies = {key: {'fingerprint': tasks[key].fingerprint,
+                          'artifacts': {name: {k: v for k, v in artifact.items() if k != 'pruned'}
+                                        for name, artifact in tasks[key].artifacts.items()}}
                     for key in task.needs}
     payload = dict(module=module, item=task.item, settings=config['settings'], environment=environment,
                    code=code, scripts=scripts, input=input_hash, dependencies=dependencies)

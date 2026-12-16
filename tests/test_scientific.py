@@ -34,7 +34,7 @@ class ScientificFixture(unittest.TestCase):
             stream.write('@synthetic\nACGT\n+\nIIII\n')
         self.csv = self.root / 'samples.csv'
         self.csv.write_text(f'sample,fastq_1,fastq_2\nA,{self.fq},{self.fq}\nB,{self.fq},\n')
-        p = {}
+        p = {'batch_size': 0}  # Explicit legacy/unbounded fixtures; automatic batches tested separately.
         for key in ('reference', 'rd_db', 'is6110', 'spoldb4', 'chr_name', 'levels', 'gbk', 'h37rv_feature_table', 'multiqc_config'):
             path = self.assets / key
             path.write_text('synthetic resource\n')
@@ -76,6 +76,7 @@ class ScientificGraphTests(ScientificFixture):
                                  {('retry_terminate', 1)})
                 task = tasks[key]
                 task.needs = ()
+                task.module['wait_for'] = []
                 environment = {task.module['environment']: dict(profile='local', python=sys.executable, version='synthetic')}
                 # Only inject a failing subprocess; no scientific input/tool is run.
                 with patch('engine.scientific.commands.prepare', return_value=[sys.executable, '-c', 'raise SystemExit(19)']), \
@@ -142,11 +143,11 @@ class ScientificGraphTests(ScientificFixture):
     def test_scientific_branches_and_exact_gates(self):
         tasks = plan(self.config())
         self.assertIn('shards:cohort', tasks)
-        self.assertIn('matrix_merge:cohort', tasks)
+        self.assertNotIn('matrix_merge:cohort', tasks)
         self.assertIn('report_final:cohort', tasks)
         self.assertEqual(tasks['freebayes:A'].module['condition'], ('gate:A', 'passed'))
         self.assertNotIn('gate:A', tasks['fastqc:A'].needs)
-        self.assertNotIn('snp_finalize:cohort', tasks)  # main.nf publishes shards only
+        self.assertIn('snp_finalize:cohort', tasks)
         self.assertTrue(tasks['ismapper:B'].module['paired_only'])
         self.assertEqual(tasks['view:A'].cpus, 6)
         self.assertEqual(tasks['shards:cohort'].memory, 8 * 1024**3)
@@ -279,7 +280,7 @@ class ScientificGraphTests(ScientificFixture):
 
     def test_lowercase_snpsift_launcher_is_supported(self):
         from engine.environments import inspect
-        tasks = plan(self.config())
+        tasks = plan(self.config(pipeline=dict(self.options['pipeline'], snp_matrix=True)))
         fakebin = self.root / 'lowercase-tools'
         fakebin.mkdir()
         for name in ('bcftools', 'snpSift'):
@@ -396,7 +397,8 @@ class ScientificExecutableGraph(ScientificFixture):
         script.chmod(0o755)
         for name in ('fastp', 'repair.sh', 'bbversion.sh', 'fastqc', 'bwa', 'samtools', 'picard',
                      'tb_mix.py', 'freebayes', 'bgzip', 'bcftools', 'snpEff', 'tblg', 'SpoTyping.py',
-                     'mosdepth', 'tb-profiler', 'ismap', 'kraken2', 'bracken', 'combine_bracken_outputs.py', 'multiqc', 'SnpSift'):
+                     'mosdepth', 'tb-profiler', 'ismap', 'kraken2', 'bracken', 'combine_bracken_outputs.py', 'multiqc', 'SnpSift',
+                     'prefetch', 'fasterq-dump', 'vdb-config', 'vdb-validate', 'pigz'):
             (fakebin / name).symlink_to(script)
         (self.assets / 'rd_db').write_text('NC_000962.3\t10\t20\tRD_test\n')
         (self.assets / 'spoldb4').write_text('octal\tsit\n0123\tX\n')
@@ -419,6 +421,10 @@ Script.__init__ = fixture_path
 import engine.scientific.commands as commands
 prepare = commands.prepare
 def fail_report(task, *args):
+    if os.environ.get('FAKE_EXPECT_PRUNED') and task.item['id'] == 'B':
+        producer = args[1]['fastp:A']
+        assert producer.artifacts['data'].get('pruned'), 'batch A was not checkpointed'
+        assert not __import__('pathlib').Path(producer.artifacts['data']['path']).exists(), 'batch A data still present'
     if os.environ.get('FAKE_FAIL_REPORT') and task.module.get('report_key') == 'final':
         return [sys.executable, '-c', 'raise SystemExit(29)']
     return prepare(task, *args)
@@ -439,8 +445,10 @@ sys.exit(main())
         self.csv.write_text('sample,fastq_1,fastq_2\n' + ''.join(
             f'{sid},{self.fq},{self.fq if sid == "A" else ""}\n' for sid in 'ABC'))
         options = copy.deepcopy(self.options)
-        options['pipeline'].update(batch_size=1, snp_sort_mem='1M', kraken2_db=str(self.assets), kraken2_db_label='first')
+        options['pipeline'].update(batch_size=1, snp_sort_mem='1M', kraken2_db=str(self.assets), kraken2_db_label='first',
+                                   snp_matrix=True)
         argv, environment = self.external_tools(options)
+        environment['FAKE_EXPECT_PRUNED'] = '1'
         out = Path(options['outdir'])
         first = subprocess.run(argv, cwd=ROOT, env=dict(environment, FAKE_FAIL_SAMPLE='B'), capture_output=True, text=True, timeout=120)
         self.assertEqual(first.returncode, 1, first.stderr)
@@ -450,6 +458,9 @@ sys.exit(main())
         with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
             first_batch_end = db.execute("SELECT MAX(ended) FROM attempts WHERE key LIKE '%:A' OR key IN ('shards:batch_1','diagnostics:batch_1')").fetchone()[0]
             second_batch_start = db.execute("SELECT MIN(started) FROM attempts WHERE key LIKE '%:B'").fetchone()[0]
+            receipt = json.loads(db.execute('SELECT payload FROM batch_checkpoints WHERE number=1').fetchone()[0])
+        for entry in receipt['cleanup']:
+            self.assertFalse(Path(entry['path']).exists(), entry['path'])
         self.assertGreaterEqual(second_batch_start, first_batch_end)
         resumed = subprocess.run(argv + ['--resume', '--outdir', str(out), '--resume-from', '2'],
                                  cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
@@ -463,8 +474,18 @@ sys.exit(main())
         self.assertEqual(set((out / 'Reports/tb-platform/snp/samples.txt').read_text().splitlines()), set('ABC'))
         combined = (out / 'kraken2/combined/first.all_samples.txt').read_text()
         self.assertTrue(all(f'{sample}.bracken.add_Unclassified.tsv_frac' in combined for sample in 'ABC'))
-        self.assertFalse((out / 'multiqc').exists())
-        self.assertFalse((out / 'Reports/snp_matrix').exists())
+        self.assertTrue((out / 'multiqc').exists())
+        self.assertTrue((out / 'Reports/snp_matrix/FINAL_ANNOTATION_TABLE.tsv').is_file())
+        self.assertFalse(any(path.endswith(('.bam', '.bai', '.sra')) for path in manifest))
+        self.assertTrue((out / 'is6110/A/A__REF_table.txt').is_file())
+        self.assertFalse((out / 'is6110/paired').exists())
+        self.assertFalse(list((out / 'rd').rglob('*.sqlite')))
+        self.assertTrue(all(len(line.split('\t')) == 2 for line in (out / 'versions.txt').read_text().splitlines()))
+        run = json.loads((out / '.tb-lite/run.json').read_text())['id']
+        with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
+            scientific_end = db.execute("SELECT MAX(ended) FROM attempts WHERE run=? AND key NOT LIKE 'report_%' AND key NOT LIKE 'multiqc:%'", (run,)).fetchone()[0]
+            report_start = db.execute("SELECT MIN(started) FROM attempts WHERE run=? AND (key LIKE 'report_%' OR key LIKE 'multiqc:%')", (run,)).fetchone()[0]
+        self.assertGreaterEqual(report_start, scientific_end)
         status = json.loads((out / '.tb-lite/status.json').read_text())
         self.assertEqual(status['batches'], dict(total=3, done=3, active=None))
         # A final-report failure must not invalidate completed scientific batches.
@@ -498,7 +519,8 @@ sys.exit(main())
             f'{sid},{bad if sid == "E" else self.fq},{self.fq if sid == "A" else ""}\n' for sid in 'ABCDE'))
         options = copy.deepcopy(self.options)
         options['pipeline'].update(kraken2_db=str(self.assets), kraken2_db_label='first',
-                                   kraken2_db_2=str(self.assets), kraken2_db_label_2='second', snp_sort_mem='1M')
+                                   kraken2_db_2=str(self.assets), kraken2_db_label_2='second', snp_sort_mem='1M',
+                                   snp_matrix=True, publish_intermediates=['bam'])
         configuration = self.root / 'scientific.yaml'
         configuration.write_text(yaml.safe_dump(options))
         argv, environment = self.external_tools(options)
@@ -514,7 +536,7 @@ sys.exit(main())
         self.assertTrue(any(line.startswith('environment:snpeff\t') for line in version_lines))
         manifest = json.loads((out / '.tb-lite/publications.json').read_text())['files']
         # Non-report outputs are mandatory; these checks catch a report-subset migration.
-        required = ('is6110/paired/A/A/retained.bam', 'is6110/paired/A/A/nested/retained.log',
+        required = ('is6110/A/retained.bam', 'is6110/A/retained.log', 'bam/A/A.dedup.bam',
                     'spotyping/A/A', 'spotyping/A/A.extra.txt', 'annotate_vcf/A/snpEff_summary.html',
                     'tb-profiler/drug-resist/A/vcf/A.targets.vcf.gz',
                     'stats/mosdepth/A/A.per-base.bed.gz.csi', 'multiqc/multiqc_data/nested/summary.txt',
@@ -529,7 +551,7 @@ sys.exit(main())
         self.assertTrue((out / 'tb-mix/D.mix.tsv').is_file())
         self.assertFalse((out / 'vcf/D').exists())
         self.assertFalse((out / 'fastp/E').exists())
-        self.assertFalse((out / 'is6110/paired/B').exists())
+        self.assertFalse((out / 'is6110/B').exists())
         self.assertIn('C\t90.0', (out / 'Reports/general/bad_reads_low_coverage.txt').read_text())
         self.assertIn('E\traw_invalid_fastq', (out / 'Reports/general/bad_reads_invalid_fastq.txt').read_text())
         import openpyxl
@@ -561,6 +583,57 @@ sys.exit(main())
         # This is an external-tool contract test; it is not biological parity evidence.
 
 
+    def test_sra_and_bam_publications_survive_completed_batch_cleanup(self):
+        import sqlite3
+        from contextlib import closing
+        accessions = self.root / 'sra.txt'
+        accessions.write_text('SRR1\nSRR2\n')
+        options = copy.deepcopy(self.options)
+        options['input'] = str(accessions)
+        options['pipeline'].update(input_mode='sra', batch_size=1, snp_sort_mem='1M',
+                                   publish_intermediates=['sra', 'bam'], skip_multiqc=True)
+        argv, environment = self.external_tools(options)
+        out = Path(options['outdir'])
+        result = subprocess.run(argv, cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for sample in ['SRR1', 'SRR2']:
+            self.assertTrue((out / f'sra/{sample}/{sample}.sra').is_file())
+            self.assertTrue((out / f'bam/{sample}/{sample}.dedup.bam').is_file())
+            self.assertTrue(list((out / f'bam/{sample}').glob('*.bai')))
+        self.assertTrue((out / 'is6110/SRR2/retained.bam').is_file())
+        self.assertTrue((out / 'Reports/tb-platform/snp/import_snp.sql').is_file())
+        self.assertFalse((out / 'Reports/snp_matrix').exists())
+        with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
+            receipts = db.execute('SELECT payload FROM batch_checkpoints').fetchall()
+        self.assertEqual(len(receipts), 2)
+        for row in receipts:
+            for entry in json.loads(row[0])['cleanup']:
+                self.assertFalse(Path(entry['path']).exists())
+        resumed = subprocess.run(argv + ['--resume', '--outdir', str(out)], cwd=ROOT, env=environment,
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        run = json.loads((out / '.tb-lite/run.json').read_text())['id']
+        with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM attempts WHERE run=?', (run,)).fetchone()[0], 0)
+
+    def test_fully_filtered_batches_checkpoint_and_keep_diagnostics(self):
+        bad = self.root / 'bad.fastq.gz'
+        bad.write_bytes(b'bad gzip')
+        self.csv.write_text(f'sample,fastq_1\nD,{self.fq}\nE,{bad}\n')
+        options = copy.deepcopy(self.options)
+        options['pipeline'].update(batch_size=1, snp_sort_mem='1M', skip_multiqc=True)
+        argv, environment = self.external_tools(options)
+        out = Path(options['outdir'])
+        first = subprocess.run(argv, cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn('D\t', (out / 'Reports/general/bad_reads_low_coverage.txt').read_text())
+        self.assertIn('E\t', (out / 'Reports/general/bad_reads_invalid_fastq.txt').read_text())
+        self.assertFalse((out / 'Reports/general/FINAL_TABLE.xlsx').exists())
+        resumed = subprocess.run(argv + ['--resume', '--outdir', str(out)], cwd=ROOT, env=environment,
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+
+
 class ScientificSRA(ScientificFixture):
     def test_prefetch_calls_twice_at_most_with_no_nested_retries(self):
         from engine.environments import inspect
@@ -578,7 +651,7 @@ class ScientificSRA(ScientificFixture):
             with self.subTest(recover=recover):
                 calls = self.root / f'prefetch-{recover}.txt'
                 c = self.config(input=str(accessions), outdir=str(self.root / f'retry-{recover}'),
-                                pipeline=dict(self.options['pipeline'], input_mode='sra'))
+                                pipeline=dict(self.options['pipeline'], input_mode='sra', publish_intermediates=['sra'] if recover else []))
                 tasks = {key: task for key, task in plan(c).items()
                          if task.module['adapter'] in ('sra_settings', 'sra_prefetch')}
                 environment = dict(PATH=str(fakebin) + ':' + str(Path(sys.executable).parent) + ':' + os.environ['PATH'],
@@ -588,6 +661,8 @@ class ScientificSRA(ScientificFixture):
                 self.assertEqual(calls.read_text().splitlines(), ['SRR7', 'SRR7'])
                 self.assertEqual(tasks['sra_prefetch:SRR7'].attempt, 2)
                 self.assertEqual(tasks['sra_prefetch:SRR7'].state, 'success' if recover else 'failed')
+                if recover:
+                    self.assertTrue((Path(c['outdir']) / 'sra/SRR7/SRR7.sra').is_file())
 
     def test_custom_batch_policy_preserves_retry_ignore_and_verified_resume_from(self):
         from engine.environments import inspect

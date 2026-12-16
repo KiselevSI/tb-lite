@@ -58,7 +58,14 @@ def from_tasks(task, tasks):
             for name, paths in producer.module['sources'].items():
                 result[name].extend(paths)
         elif 'public' in producer.artifacts:
-            part = inventory(Path(producer.artifacts['public']['path']))
-            for name, paths in part.items():
-                result[name].extend(paths)
+            artifact = producer.artifacts['public']
+            root = Path(artifact['path'])
+            # Publication paths and checksums already exist; do not rediscover
+            # files by scanning every task cache for every report.
+            if artifact.get('kind') != 'publications':
+                root = root.parents[4]  # Older engine cache descriptor.
+            for member in artifact.get('publications', {}):
+                for name, patterns in PATTERNS.items():
+                    if any(fnmatch.fnmatchcase(member, pattern) for pattern in patterns):
+                        result[name].append(str(root / member))
     return {key: sorted(set(paths)) for key, paths in result.items()}

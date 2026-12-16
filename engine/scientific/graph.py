@@ -154,7 +154,7 @@ def build(config):
                 add('snp_finalize', needs=rebuilt)
             else:
                 raise ConfigError('Нет полных SNP shards или annotated VCF для восстановления SNP DB')
-    if (mode == 'wgs' and not p['skip_snp_matrix'] and not p['batch_size']) or mode == 'matrix':
+    if (mode == 'wgs' and p['snp_matrix'] and not p['skip_snp_matrix']) or mode == 'matrix':
         merged = add('matrix_merge', needs=[*matrix_inputs, fai], join=[t.key for t in matrix_inputs])
         ann = annotate(merged, {'id': 'cohort'}, matrix=True)
         view = add('matrix_view', needs=[ann])
@@ -168,9 +168,11 @@ def build(config):
             if not config['reports']['skip']:
                 add('snp_finalize', needs=shards, join=True)
         else:
-            add('shards', needs=annotated, join=True)
+            shards = [add('shards', needs=annotated, join=True)]
+            if not config['reports']['skip']:
+                add('snp_finalize', needs=shards, join=True)
     if mode in ('wgs', 'reports') and not config['reports']['skip']:
-        if not p['skip_multiqc'] and not p['batch_size']:
+        if not p['skip_multiqc']:
             add('multiqc', needs=metrics, join=True, assets=('multiqc_config',))
         if not p['skip_final_reports']:
             report_tasks = {}
@@ -183,6 +185,12 @@ def build(config):
                 upstream = metrics + kraken_combined if mode == 'wgs' else metrics
                 report_tasks[name] = add('report', needs=[*upstream, *deps], name='report_' + name,
                     join=[t.key for t in upstream], report_key=name, assets=('gbk', 'spoldb4'))
+    # Waiting does not supply data and must not turn a biological skip into a
+    # missing-input error. All cohort reports wait for the full scientific graph.
+    scientific = [t.key for t in tasks.values() if t.module['adapter'] not in ('report', 'multiqc')]
+    for task in tasks.values():
+        if task.module['adapter'] in ('report', 'multiqc'):
+            task.module['wait_for'] = scientific
     if batch_numbers:
         for task in tasks.values():
             if task.module['scope'] == 'item' and task.item['id'] in membership:

@@ -44,6 +44,8 @@ pipeline:
   skip_kraken: false
   skip_multiqc: false
   skip_final_reports: false
+  snp_matrix: false
+  publish_intermediates: []
   skip_snp_matrix: false
   skip_snp_db: false
   kraken2_db: null
@@ -51,7 +53,7 @@ pipeline:
   kraken2_db_2: null
   kraken2_db_label_2: null
   batch_tag: null
-  batch_size: 0
+  batch_size: null
   resume_from: 1
   shard_size: 500
   snp_sort_mem: 2G

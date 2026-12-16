@@ -24,6 +24,14 @@ def identifier(value, label='sample'):
 def configure(config):
     from .catalog import ENVIRONMENTS
     p = config['pipeline']
+    if p['batch_size'] is None:
+        p['batch_size'] = 100 if config['workflow'] == 'wgs' else 0
+    if type(p['snp_matrix']) is not bool:
+        raise ConfigError('pipeline.snp_matrix: нужен boolean')
+    if not isinstance(p['publish_intermediates'], list) or any(
+            not isinstance(v, str) or v.lower() not in ('sra', 'bam') for v in p['publish_intermediates']):
+        raise ConfigError('pipeline.publish_intermediates: список sra и/или bam')
+    p['publish_intermediates'] = sorted({v.lower() for v in p['publish_intermediates']})
     if p['input_mode'] not in ('fastq', 'sra'):
         raise ConfigError('pipeline.input_mode: fastq или sra')
     for key in p:

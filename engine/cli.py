@@ -32,7 +32,10 @@ def parser():
     legacy_input.add_argument('--vcf-list', '--vcf_list')
     legacy_input.add_argument('--vcf-input', '--vcf_input')
     p.add_argument('--vcf-annotation-only', '--vcf_annotation_only', action='store_true')
-    p.add_argument('--batch-size', type=int)
+    p.add_argument('--batch-size', type=int, help='Образцов в автоматическом WGS-батче (по умолчанию 100; 0 — весь набор без очистки между батчами)')
+    p.add_argument('--snp-matrix', action='store_true', default=None, help='Дополнительно построить SNP-матрицу всей когорты')
+    p.add_argument('--publish-intermediates', nargs='+', type=str.lower, choices=('sra', 'bam'),
+                   help='Сохранить SRA и/или итоговые BAM с индексами (включая BAM ISMapper); по умолчанию не публикуются')
     p.add_argument('--resume-from', type=int)
     for flag in ('reference', 'rd-db', 'is6110', 'spoldb4', 'chr-name', 'levels', 'multiqc-config',
                  'snpeff-db', 'snpeff-data-dir', 'gbk', 'h37rv-feature-table', 'kraken2-db',
@@ -79,6 +82,8 @@ def configuration(args):
         if args.workflow and args.workflow != 'annotation':
             raise ConfigError('--vcf_annotation_only задаёт workflow=annotation')
         args.workflow = 'annotation'
+    if args.snp_matrix and args.skip_snp_matrix:
+        raise ConfigError('--snp-matrix и --skip-snp-matrix несовместимы')
     overrides = {}
     mapping = {'max_cpus': ('resources', 'max_cpus'), 'max_memory': ('resources', 'max_memory'),
                'max_jobs': ('resources', 'max_jobs'), 'min_free_disk': ('storage', 'min_free_disk'),
@@ -94,7 +99,7 @@ def configuration(args):
                      'levels', 'multiqc_config', 'snpeff_db', 'snpeff_data_dir', 'gbk', 'h37rv_feature_table',
                      'kraken2_db', 'kraken2_db_label', 'kraken2_db_2', 'kraken2_db_label_2', 'batch_tag',
                      'min_align_pct', 'min_median', 'skip_qc', 'skip_kraken', 'skip_multiqc',
-                     'skip_final_reports', 'skip_snp_matrix', 'skip_snp_db', 'batch_size', 'resume_from')
+                     'skip_final_reports', 'snp_matrix', 'publish_intermediates', 'skip_snp_matrix', 'skip_snp_db', 'batch_size', 'resume_from')
     for key in pipeline_keys:
         if getattr(args, key) is not None:
             overrides.setdefault('pipeline', {})[key] = getattr(args, key)

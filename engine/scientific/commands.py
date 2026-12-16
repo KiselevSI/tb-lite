@@ -19,8 +19,17 @@ def dependencies(task, tasks, *ops):
 
 
 def files(task, pattern):
-    return sorted({p for name in ('data', 'public') if name in task.artifacts
-                   for p in Path(task.artifacts[name]['path']).rglob(pattern) if p.is_file()})
+    result = set()
+    for name in ('data', 'public'):
+        artifact = task.artifacts.get(name)
+        if not artifact or artifact.get('pruned'):
+            continue
+        root = Path(artifact['path'])
+        if 'files' in artifact:
+            result.update(root / member for member in artifact['files'] if Path(member).match(pattern))
+        else:  # Older/manual fixtures without a declared tree manifest.
+            result.update(p for p in root.rglob(pattern) if p.is_file())
+    return sorted(result)
 
 
 def one(task, pattern):
@@ -192,7 +201,8 @@ def prepare(task, config, tasks, environment):
     elif op == 'report':
         payload.update(key=task.module['report_key'], sources=from_tasks(task, tasks),
                        cpus=task.cpus, outdir=config['outdir'], input_dir=p['input_dir'] or config['outdir'],
-                       dependencies=[{k: t.artifacts[k]['path'] for k in ('data', 'public')}
+                       dependencies=[dict(data=t.artifacts['data']['path'], public=t.artifacts['public']['path'],
+                                          files=list(t.artifacts['public']['files']))
                                      for t in dependencies(task, tasks, 'report')])
         atomic_json(path, payload)
         return [environment.get('python', 'python3'), str(ROOT / 'engine/scientific/report_task.py'), str(path)]
@@ -258,8 +268,9 @@ def build_script(b):
         b.cmd('picard', f'-Xmx{int(task.memory / 1024**2 * .8)}M', 'MarkDuplicates', '--ASSUME_SORTED', 'true',
               '--VALIDATION_STRINGENCY', 'SILENT', '--CREATE_INDEX', 'true', '--INPUT', bam,
               '--OUTPUT', f'{s}.dedup.bam', '--REFERENCE_SEQUENCE', ref, '--METRICS_FILE', f'{s}.dedup.metrics.txt')
-        b.collect(q(s + '.dedup.bam'), 'products')
-        b.collect('*.dedup*.bai', 'products')
+        dest = f'public/bam/{s}' if 'bam' in p['publish_intermediates'] else 'products'
+        b.collect(q(s + '.dedup.bam'), dest)
+        b.collect('*.dedup*.bai', dest)
         b.collect(q(s + '.dedup.metrics.txt'), 'products')
     elif op in ('wgs_metrics', 'alignment_metrics', 'samtools_stats', 'flagstat', 'tbmix'):
         bam, ref = b.bam(), b.reference()
@@ -409,7 +420,7 @@ def genotype_script(b):
         b.cmd('rd_scan.py', '-i', source, '-k', p['rd_db'], '-o', name, '-j', 1, '--fresh', '--no-progress', '--log-level', 'INFO')
         b.required(name, name + '.errors.tsv')
         b.raw(f'if (( $(wc -l < {q(name + ".errors.tsv")}) > 1 )); then cat {q(name + ".errors.tsv")} >&2; exit 1; fi')
-        b.collect(q(name) + '*', f'public/rd/{s}')
+        b.collect(q(name) + ' ' + q(name + '.errors.tsv'), f'public/rd/{s}')
     elif op == 'profiler':
         bam = b.bam()
         name = s + '.dedup.chromosome.bam'
@@ -423,7 +434,8 @@ def genotype_script(b):
         reads = reads_for(task, tasks)
         renamed = [b.link(read, f'{s}_R{i + 1}.fastq.gz') for i, read in enumerate(reads)]
         b.cmd('ismap', '--bam', '--t', n, '--output_dir', 'results', '--queries', p['is6110'], '--reference', p['gbk'], '--reads', *renamed)
-        b.collect('results/*', f'public/is6110/paired/{s}')
+        b.cmd('python', ROOT / 'engine/scientific/collect_files.py', 'results', f'public/is6110/{s}',
+              *([] if 'bam' in p['publish_intermediates'] else ['--exclude-bam']))
 
 
 def kraken_script(b):
@@ -517,7 +529,7 @@ def cohort_script(b):
         paths = []
         for producer in dependencies(task, tasks):
             paths.extend(producer.module['sources']['snp'] if producer.module['adapter'] == 'source'
-                         else [str(p) for p in Path(producer.artifacts['public']['path']).glob('snp_db/shards/*')])
+                         else [str(p) for p in files(producer, 'snp_db/shards/*')])
         b.cmd('mkdir', 'shards')
         names = set()
         for path in paths:

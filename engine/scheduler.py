@@ -158,6 +158,9 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 meter.sample(tasks)
         input_hash = input_signature(config, tasks, hash_progress)
 
+    from .scientific.batch_cache import BatchCache
+    batch_cache = BatchCache(config, tasks, batch_groups, state, out, environments, code, input_hash)
+
     def event(task, message=''):
         events.append(f'{datetime.now().strftime("%H:%M:%S")} {task.key} {task.state} {message}')
         logs.event(task.key, task.state, message)
@@ -167,6 +170,17 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     for task in tasks.values():
         task.queued = started
         previous = state.previous(task.key)
+        number = task.module.get('batch')
+        if resume and number:
+            batch_cache.restore(number)
+            if number in batch_cache.confirmed:
+                recovery['restored' if task.state in GOOD else 'unfinished'] += 1
+                event(task, 'Проверена контрольная точка завершённого батча и SHA-256 публикаций')
+                continue
+            if task.key in batch_cache.invalid:
+                recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
+                state.save(task)
+                continue
         if resume and task.module.get('adapter') and all(tasks[k].state in TERMINAL for k in task.needs):
             join = task.module.get('join', False)
             missing = [tasks[k] for k in task.needs if tasks[k].state not in GOOD and not
@@ -265,6 +279,11 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                             raise TaskFailure(f'{task.key}: {task.reason}; попытки исчерпаны')
                     else:
                         event(task, task.reason)
+                for number in batch_cache.complete():
+                    message = f'Батч {number}: результаты проверены; промежуточный кэш очищен'
+                    events.append(message)
+                    logs.event(f'batch:{number}', 'cleaned', message)
+                    state.event(run_id, f'batch:{number}', 'cleaned', message)
                 free = shutil.disk_usage(out).free
                 if free < config['storage']['min_free_disk']:
                     if phase != 'paused':
@@ -280,6 +299,9 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                     if task.module.get('batch') and task.module['batch'] != active_batch:
                         continue
                     if task.module.get('batch_final') and active_batch is not None:
+                        continue
+                    waiting = [tasks[k] for k in task.module.get('wait_for', [])]
+                    if any(t.state not in TERMINAL for t in waiting):
                         continue
                     dependencies = [tasks[key] for key in task.needs]
                     if not all(t.state in TERMINAL for t in dependencies):
@@ -326,9 +348,10 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 if any(t.state not in TERMINAL for t in tasks.values()):
                     time.sleep(0.03)
             phase = 'failed' if any(t.state == 'failed' for t in tasks.values()) else 'success'
+            batch_cache.complete()
             # Required outputs are checked independently of whether reports succeeded.
             for task in tasks.values():
-                if task.state in GOOD and not valid_artifacts(task.artifacts):
+                if task.state in GOOD and not batch_cache.valid(task):
                     raise RuntimeError(f'Нарушена целостность обязательных результатов {task.key}')
             # Keep the observer active until all required final files are durable.
             final_phase = phase
@@ -382,7 +405,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         env = environments[task.module['environment']]
                         prefix = 'docker-image:' if env['profile'] == 'docker' else ('environment:' if registry_run else '')
                         key = prefix + task.module['environment']
-                        versions[key] = env['version']
+                        versions[key] = ' '.join((env['version'].splitlines() or [''])[0].split())
                         versions.update(env.get('tools', {}))
             if config['workflow'] in ('demo', 'custom'):
                 atomic_text(out / 'versions.txt', 'program\tversion\n' + ''.join(f'{k}\t{v}\n' for k, v in sorted(versions.items())))

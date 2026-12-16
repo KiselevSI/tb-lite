@@ -1,4 +1,4 @@
-# Sequential scientific batches share one DAG, state and final publication manifest.
+# WGS is automatically batched; this example increases the default 100 to 500.
 workflow: wgs
 profile: docker
 resources:
