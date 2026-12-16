@@ -1,0 +1,7 @@
+workflow: annotation
+profile: docker
+resources:
+  max_cpus: 6
+  max_memory: 8GB
+  max_jobs: 2
+# --input is a CSV with sample,vcf; no WGS filters or genotyping are applied.

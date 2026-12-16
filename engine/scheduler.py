@@ -23,7 +23,7 @@ from .progress import Display, HostMetrics, snapshot
 from .resources import Resources
 from .resume import code_signature, fingerprint, restore
 from .state import State
-from .storage import atomic_json, atomic_text, cleanup, digest, output_lock, publish, safe_path, valid_artifacts
+from .storage import atomic_json, atomic_text, cleanup, digest, output_lock, publish, safe_path, valid_artifacts, publication_manifest, reconcile_publications
 
 
 class TaskFailure(RuntimeError):
@@ -37,7 +37,8 @@ def run(config, tasks, environments, resume=False):
     for task in tasks.values():
         if task.state != 'skipped':
             budget.validate(task.cpus, task.memory, task.key)
-    code, input_hash = code_signature(), digest(config['input'])
+    code = code_signature()
+    input_hash = digest(config['input']) if config.get('input') else ''
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8]
     with output_lock(out) as lock_fds:
         marker = out / '.tb-lite/engine.json'
@@ -58,6 +59,8 @@ def run(config, tasks, environments, resume=False):
             for task in tasks.values():
                 for publication in task.module['publish'].values():
                     if publication['policy'] == 'keep':
+                        if not publication['path']:
+                            continue  # Scientific tree members are checked individually before replacement.
                         target = safe_path(out / publication['path'].format(item=task.item['id']))
                         if target.exists():
                             raise RuntimeError(f'Защищён существующий пользовательский файл: {target}')
@@ -114,12 +117,20 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     phase = 'running'
     recovery = dict(total=len(tasks), restored=0, invalid=0, unfinished=0) if resume else None
     state.start_run(run_id, config)
+    registry_run = None
+    if config['workflow'] not in ('demo', 'custom'):
+        from report_registry import begin
+        registry_run = begin(out)
     for name in ('config.yaml',):
         atomic_text(out / '.tb-lite' / name, yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
     atomic_text(out / 'configuration.yaml', yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
     atomic_json(out / '.tb-lite/versions.json', environments)
     atomic_json(out / '.tb-lite/run.json', dict(id=run_id, pid=os.getpid(), version=__version__, started=time.time(), phase=phase))
     used_environments = set()
+
+    if config['workflow'] not in ('demo', 'custom'):
+        from .scientific.inputs import input_signature
+        input_hash = input_signature(config, tasks)
 
     def event(task, message=''):
         events.append(f'{datetime.now().strftime("%H:%M:%S")} {task.key} {task.state} {message}')
@@ -130,12 +141,25 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     for task in tasks.values():
         task.queued = started
         previous = state.previous(task.key)
+        if resume and task.module.get('adapter') and all(tasks[k].state in TERMINAL for k in task.needs):
+            join = task.module.get('join', False)
+            missing = [tasks[k] for k in task.needs if tasks[k].state not in GOOD and not
+                       (join is True or (isinstance(join, list) and k in join))]
+            if missing and all(t.state == 'skipped' for t in missing):
+                task.state, task.reason = 'skipped', 'Штатный пропуск обязательного входа'
+            elif not missing:
+                from .scientific.graph import skip_reason
+                reason = skip_reason(task, tasks, config)
+                if reason:
+                    task.state, task.reason = 'skipped', reason
         if task.state == 'skipped':
             event(task, task.reason)
             if recovery:
                 recovery['unfinished'] += 1
             continue
-        if all(tasks[key].state in GOOD for key in task.needs):
+        join = task.module.get('join', False)
+        if all(tasks[key].state in GOOD or (tasks[key].state in TERMINAL and
+               (join is True or (isinstance(join, list) and key in join))) for key in task.needs):
             task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
             if resume and restore(task, previous):
                 recovery['restored'] += 1
@@ -185,7 +209,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         raise RuntimeError(f'Не подтверждена очистка контейнера {task.container_name}')
                     if code_out == 0:
                         # Output absence is a task failure; I/O/publication errors are engine failures.
-                        missing = [n for n in task.module['outputs'].values() if not (task.work / n).is_file()]
+                        missing = [n for n in task.module['outputs'].values() if not (task.work / n).exists()]
                         if missing:
                             task.reason = f'Отсутствуют обязательные outputs: {missing}'
                         else:
@@ -226,10 +250,23 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                     dependencies = [tasks[key] for key in task.needs]
                     if not all(t.state in TERMINAL for t in dependencies):
                         continue
-                    blocked = [t.key for t in dependencies if t.state not in GOOD]
+                    join = task.module.get('join', False)
+                    blocked = [t.key for t in dependencies if t.state not in GOOD and not
+                               (join is True or (isinstance(join, list) and t.key in join))]
                     if blocked:
-                        task.state, task.reason = 'blocked', 'Нет обязательных входов: ' + ', '.join(blocked)
+                        expected = task.module.get('adapter') and all(t.state in GOOD | {'skipped'} for t in dependencies)
+                        task.state, task.reason = ('skipped' if expected else 'blocked'), 'Нет обязательных входов: ' + ', '.join(blocked)
                         event(task, task.reason)
+                        continue
+                    if task.module.get('adapter'):
+                        from .scientific.graph import skip_reason
+                        reason = skip_reason(task, tasks, config)
+                        if reason:
+                            task.state, task.reason = 'skipped', reason
+                            event(task, reason)
+                            continue
+                    budget.validate(task.cpus, task.memory, task.key)
+                    if sum(t.state == 'running' and t.module['name'] == task.module['name'] for t in tasks.values()) >= task.module.get('max_forks', len(tasks)):
                         continue
                     if phase == 'paused' or not budget.fits(task.cpus, task.memory):
                         continue
@@ -309,10 +346,17 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         key = ('docker-image:' if env['profile'] == 'docker' else '') + task.module['environment']
                         versions[key] = env['version']
                         versions.update(env.get('tools', {}))
-            atomic_text(out / 'versions.txt', 'program\tversion\n' + ''.join(f'{k}\t{v}\n' for k, v in sorted(versions.items())))
-            publications = {str(Path(a['path']).relative_to(out)): dict(task=t.key, sha256=a['sha256'])
-                            for t in tasks.values() if t.state in GOOD for a in t.artifacts.values() if a['published']}
-            atomic_json(out / '.tb-lite/publications.json', dict(version=1, run=run_id, files=publications))
+            if config['workflow'] in ('demo', 'custom'):
+                atomic_text(out / 'versions.txt', 'program\tversion\n' + ''.join(f'{k}\t{v}\n' for k, v in sorted(versions.items())))
+            if config.get('workflow') not in ('demo', 'custom'):
+                from .scientific.commands import runtime_versions
+                version_pairs = set(versions.items()) | runtime_versions(tasks)
+                if config['workflow'] in ('wgs', 'annotation'):
+                    atomic_text(out / 'versions.txt', 'program\tversion\n' + ''.join(f'{k}\t{v}\n' for k, v in sorted(version_pairs)))
+            publications = publication_manifest(tasks, out)
+            if phase == 'success' and registry_run:
+                publications = reconcile_publications(publications, out, run_id, state, config['workflow'])
+            atomic_json(out / '.tb-lite/publications.json', dict(version=1, run=run_id, workflow=config['workflow'], phase=phase, files=publications))
             if phase == 'success' and not config['storage']['keep_temp']:
                 cleanup(run_work)
             pending_cleanup = safe_path(out / '.tb-lite/cleanup')
@@ -320,6 +364,11 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 raise RuntimeError('Не подтверждена очистка контейнеров; состояние сохранено для --resume')
             atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\ntasks={len(tasks)}\n' +
                         ''.join(f'{s}={sum(t.state == s for t in tasks.values())}\n' for s in sorted(TERMINAL)))
+            if phase == 'success' and registry_run:
+                from report_registry import seal
+                seal(registry_run, sorted(publications))
+                atomic_json(out / '.tb-lite/last-success-publications.json', dict(version=1, run=run_id,
+                            workflow=config['workflow'], phase=phase, files=publications))
         except BaseException as exc:
             phase = 'failed'
             logs.engine_error(f'Ошибка финализации: {exc}')

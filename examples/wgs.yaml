@@ -1,0 +1,16 @@
+workflow: wgs
+profile: docker
+resources:
+  max_cpus: 12
+  max_memory: 24GB
+  max_jobs: 4
+pipeline:
+  input_mode: fastq
+  min_align_pct: 90
+  min_median: 30
+  skip_qc: false
+  skip_multiqc: false
+  skip_final_reports: false
+  skip_snp_matrix: false
+  skip_snp_db: false
+# Supply input/outdir on the CLI. Images and assets must already be prepared.

@@ -1,0 +1,7 @@
+workflow: matrix
+profile: docker
+resources:
+  max_cpus: 12
+  max_memory: 16GB
+  max_jobs: 3
+# --input is a CSV with sample,vcf; at least two records with <5000 variants.

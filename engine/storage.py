@@ -19,6 +19,60 @@ def digest(path):
     return value.hexdigest()
 
 
+def tree_files(path):
+    """Inventory a declared output tree only; never scan the results root."""
+    path = safe_path(path)
+    files = {}
+    for parent, directories, names in os.walk(path, followlinks=False):
+        for name in sorted(directories + names):
+            child = safe_path(Path(parent) / name)
+            if not child.is_dir() and not child.is_file():
+                raise ValueError(f'Unsupported output type: {child}')
+        for name in sorted(names):
+            child = Path(parent) / name
+            files[child.relative_to(path).as_posix()] = digest(child)
+    return dict(sorted(files.items()))
+
+
+def tree_digest(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def _publish_file(source, dest, relative, checksum, task, out, run, state):
+    dest = safe_path(dest)
+    owner = state.owner(relative)
+    if owner and owner != task.key:
+        raise RuntimeError(f'Публикация {relative} принадлежит задаче {owner}')
+    if dest.exists() and not owner:
+        raise RuntimeError(f'Защищён существующий пользовательский файл: {dest}')
+    if dest.exists() and digest(dest) != checksum:
+        history = safe_path(out / '.tb-lite/history' / run / relative)
+        history.parent.mkdir(parents=True, exist_ok=True)
+        if not history.exists():
+            shutil.copy2(dest, history)
+            with history.open('rb') as previous:
+                os.fsync(previous.fileno())
+            sync_directory(history.parent)
+    state.claim(relative, task.key, checksum)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.exists() or digest(dest) != checksum:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
+            staging = Path(stream.name)
+            try:
+                with source.open('rb') as src:
+                    shutil.copyfileobj(src, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except BaseException:
+                staging.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(staging, dest)
+            sync_directory(dest.parent)
+        finally:
+            staging.unlink(missing_ok=True)
+
+
 def safe_path(path):
     path = Path(path).absolute()
     for component in (path, *path.parents):
@@ -88,6 +142,27 @@ def publish(task, out, run, state):
     artifacts = {}
     for alias, name in task.module['outputs'].items():
         source = safe_path(task.work / name)
+        if source.is_dir():
+            files = tree_files(source)
+            spec = task.module['publish'].get(alias)
+            published = {}
+            if spec and spec['policy'] == 'keep':
+                prefix = spec['path'].format(item=task.item['id'])
+                for member, checksum in files.items():
+                    relative = str(Path(prefix) / member) if prefix else member
+                    dest = safe_path(out / relative)
+                    _publish_file(source / member, dest, relative, checksum, task, out, run, state)
+                    published[relative] = checksum
+            # Retain exact declared intermediates for resume, outside disposable work.
+            # Unique run paths keep earlier attempts intact and avoid replacing a live cache.
+            import hashlib
+            cache = safe_path(out / '.tb-lite/cache' / run / hashlib.sha256(task.key.encode()).hexdigest() / alias)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, cache)
+            sync_directory(cache.parent)
+            artifacts[alias] = dict(path=str(cache), sha256=tree_digest(files), kind='directory',
+                                    files=files, publications=published, published=bool(published))
+            continue
         if not source.is_file():
             raise FileNotFoundError(f'{task.key}: отсутствует обязательный output {name}')
         checksum = digest(source)
@@ -134,9 +209,68 @@ def publish(task, out, run, state):
 
 def valid_artifacts(artifacts):
     try:
-        return all(safe_path(v['path']).is_file() and digest(v['path']) == v['sha256'] for v in artifacts.values())
+        for value in artifacts.values():
+            path = safe_path(value['path'])
+            if value.get('kind') == 'directory':
+                if not path.is_dir() or tree_files(path) != value['files'] or tree_digest(value['files']) != value['sha256']:
+                    return False
+                # Cache path is OUT/.tb-lite/cache/RUN/TASK/ALIAS.
+                out = path.parents[4]
+                for name, checksum in value.get('publications', {}).items():
+                    published = safe_path(out / name)
+                    if not published.is_file() or digest(published) != checksum:
+                        return False
+            elif not path.is_file() or digest(path) != value['sha256']:
+                return False
+        return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def publication_manifest(tasks, out):
+    result = {}
+    for task in tasks.values():
+        if task.state not in ('success', 'restored'):
+            continue
+        for artifact in task.artifacts.values():
+            if artifact.get('kind') == 'directory':
+                for name, checksum in artifact.get('publications', {}).items():
+                    result[name] = dict(task=task.key, sha256=checksum)
+            elif artifact['published']:
+                result[str(Path(artifact['path']).relative_to(out))] = dict(task=task.key, sha256=artifact['sha256'])
+    return result
+
+
+def reconcile_publications(current, out, run, state, workflow):
+    """Retire only our previous generation; retain other workflows and all user files."""
+    marker = safe_path(out / '.tb-lite/last-success-publications.json')
+    if not marker.exists():
+        marker = safe_path(out / '.tb-lite/publications.json')
+    old = json.loads(marker.read_text()) if marker.exists() else {}
+    previous = old.get('files', {})
+    merged = {name: dict(value, workflow=workflow) for name, value in current.items()}
+    for name, value in previous.items():
+        if name in merged:
+            continue
+        if value.get('workflow', old.get('workflow')) != workflow:
+            merged[name] = value
+            continue
+        source = safe_path(out / name)
+        if state.owner(name) is None and not source.exists():
+            continue  # An interrupted reconciliation already archived this member.
+        if state.owner(name) != value['task']:
+            raise RuntimeError(f'Владелец устаревшей публикации не подтверждён: {name}')
+        if source.exists():
+            target = safe_path(out / '.tb-lite/history' / run / 'retired' / name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                raise RuntimeError(f'Конфликт архива публикации: {target}')
+            os.replace(source, target)
+            sync_directory(source.parent)
+            sync_directory(target.parent)
+        with state.db:
+            state.db.execute('DELETE FROM publications WHERE path=?', (name,))
+    return merged
 
 
 def cleanup(work):

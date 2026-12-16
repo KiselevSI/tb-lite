@@ -1,0 +1,136 @@
+"""Scientific configuration and metadata-only planning; payload hashes at execution."""
+import csv
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+
+from ..config import ConfigError, ROOT, positive, size_bytes
+from ..model import IDENTIFIER
+from ..storage import digest, tree_files
+
+ASSETS = ('reference', 'rd_db', 'is6110', 'spoldb4', 'chr_name', 'levels',
+          'multiqc_config', 'snpeff_data_dir', 'gbk', 'h37rv_feature_table',
+          'kraken2_db', 'kraken2_db_2')
+
+
+def identifier(value, label='sample'):
+    if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+        raise ConfigError(f'{label}: нужен уникальный безопасный ID (ASCII буквы, цифры, ._-): {value!r}')
+    return value
+
+
+def configure(config):
+    from .catalog import ENVIRONMENTS
+    p = config['pipeline']
+    if p['input_mode'] not in ('fastq', 'sra'):
+        raise ConfigError('pipeline.input_mode: fastq или sra')
+    for key in p:
+        if key.startswith('skip_') and type(p[key]) is not bool:
+            raise ConfigError(f'pipeline.{key}: нужен boolean')
+    for key in ('min_align_pct', 'min_median'):
+        if type(p[key]) not in (int, float) or not math.isfinite(p[key]) or p[key] < 0:
+            raise ConfigError(f'pipeline.{key}: нужно конечное неотрицательное число')
+    if p['min_align_pct'] > 100:
+        raise ConfigError('min_align_pct не может превышать 100')
+    positive(p['shard_size'], 'pipeline.shard_size')
+    if not re.fullmatch(r'[1-9][0-9]*[KMGT]?', str(p['snp_sort_mem'])):
+        raise ConfigError('snp_sort_mem: абсолютный размер, например 2G')
+    for key in ASSETS:
+        if p[key] is not None:
+            if not isinstance(p[key], str) or not p[key]:
+                raise ConfigError(f'pipeline.{key}: нужен путь')
+            p[key] = str((ROOT / p[key]).resolve())
+    if p['input_dir']:
+        p['input_dir'] = str(Path(p['input_dir']).resolve())
+    if p['batch_tag'] is not None:
+        identifier(p['batch_tag'], 'batch_tag')
+    if p['kraken2_db_2'] and not p['kraken2_db']:
+        raise ConfigError('Для kraken2_db_2 нужна первая kraken2_db')
+    for key, label in (('kraken2_db', 'kraken2_db_label'), ('kraken2_db_2', 'kraken2_db_label_2')):
+        if p[key]:
+            raw = p[label] or Path(p[key]).stem
+            p[label] = identifier(re.sub(r'[^A-Za-z0-9._-]+', '_', raw).strip('_'), label)
+    if p['kraken2_db_2'] and p['kraken2_db_label'] == p['kraken2_db_label_2']:
+        raise ConfigError('Метки двух Kraken DB должны различаться')
+    if not isinstance(p['resources'], dict):
+        raise ConfigError('pipeline.resources: mapping имён задач → cpus/memory')
+    for name, resources in p['resources'].items():
+        if not isinstance(resources, dict) or set(resources) - {'cpus', 'memory'}:
+            raise ConfigError(f'pipeline.resources.{name}: только cpus и memory')
+        if 'cpus' in resources:
+            positive(resources['cpus'], name + '.cpus')
+        if 'memory' in resources:
+            resources['memory'] = size_bytes(resources['memory'])
+            positive(resources['memory'], name + '.memory')
+    for name, definition in ENVIRONMENTS.items():
+        config['environments'][name] = dict(definition, **config['environments'].get(name, {}))
+
+
+def records(config):
+    if config['workflow'] in ('reports', 'snp-db'):
+        root = config['pipeline']['input_dir']
+        if not root or not Path(root).is_dir():
+            raise ConfigError('Для отчётов нужен pipeline.input_dir / --input-dir с готовыми результатами')
+        return []
+    source = config.get('input')
+    if not source or not Path(source).is_file():
+        raise ConfigError('Нужен существующий --input samplesheet/list')
+    if config['workflow'] == 'wgs' and config['pipeline']['input_mode'] == 'sra':
+        ids = list(dict.fromkeys(line.strip() for line in Path(source).read_text().splitlines()
+                                if line.strip() and not line.lstrip().startswith('#')))
+        result = []
+        for sample in ids:
+            if not re.fullmatch(r'(?:SRR|ERR|DRR)[0-9]+', sample):
+                raise ConfigError(f'Ожидается SRA Run accession: {sample!r}')
+            result.append(dict(id=sample, accession=sample))
+    else:
+        with Path(source).open(newline='', encoding='utf-8-sig') as stream:
+            reader = csv.DictReader(stream)
+            if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
+                raise ConfigError('Пустой samplesheet или повторные колонки')
+            result = []
+            for row in reader:
+                if None in row or None in row.values():
+                    raise ConfigError('Неполная строка samplesheet')
+                sample = next((row.get(k) for k in ('sample', 'Sample', 'id', 'ID') if row.get(k)), None)
+                if sample and config['workflow'] in ('annotation', 'matrix'):
+                    sample = sample.strip()
+                item = dict(id=identifier(sample))
+                if config['workflow'] in ('annotation', 'matrix'):
+                    paths = [(row.get('vcf') or row.get('VCF') or '').strip()]
+                    if config['workflow'] == 'annotation' and not paths[0].lower().endswith(('.vcf', '.vcf.gz')):
+                        raise ConfigError(f'{sample}: нужен .vcf или .vcf.gz')
+                    item['vcf'] = str(Path(paths[0]).resolve())
+                else:
+                    paths = [row.get('fastq_1') or row.get('R1'), row.get('fastq_2') or row.get('R2')]
+                    paths = [v for v in paths if v]
+                    if not paths or any(not v.lower().endswith(('.fastq.gz', '.fq.gz')) for v in paths):
+                        raise ConfigError(f'{sample}: нужны gzip FASTQ (.fastq.gz/.fq.gz)')
+                    if (row.get('layout') or row.get('Layout') or '').strip().upper() == 'PAIRED' and len(paths) != 2:
+                        raise ConfigError(f'{sample}: PAIRED требует два FASTQ')
+                    item['reads'] = [str(Path(v).resolve()) for v in paths]
+                    item['single_end'] = len(paths) == 1
+                for value in paths:
+                    if not value or not Path(value).is_file():
+                        raise ConfigError(f'{sample}: файл не найден: {value!r}')
+                result.append(item)
+    ids = [r['id'] for r in result]
+    if not ids or len(ids) != len(set(ids)):
+        raise ConfigError('Вход пуст или содержит повторные sample ID')
+    return result
+
+
+def input_signature(config, tasks):
+    paths = set()
+    for task in tasks.values():
+        paths.update(task.module.get('external', []))
+        paths.update(task.item.get('reads', []))
+        if task.item.get('vcf'):
+            paths.add(task.item['vcf'])
+    hashes = {}
+    for value in sorted(paths):
+        path = Path(value)
+        hashes[value] = tree_files(path) if path.is_dir() else digest(path)
+    return hashes

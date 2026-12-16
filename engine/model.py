@@ -22,6 +22,9 @@ def relative_path(value):
 
 
 def modules(config):
+    if config['workflow'] not in ('demo', 'custom'):
+        from .scientific.graph import build
+        return list({task.module['name']: task.module for task in build(config).values()}.values())
     data = read_yaml(config["stage_file"])
     if set(data) != {"modules"} or not isinstance(data["modules"], list) or not data["modules"]:
         raise ConfigError("stage_file должен содержать непустой список modules")
@@ -137,10 +140,14 @@ class Task:
 
     @property
     def memory(self):
-        return self.module["resources"]["memory"]
+        factor = max(1, self.attempt + (self.state == 'retry')) if self.module.get('memory_per_attempt') else 1
+        return self.module["resources"]["memory"] * factor
 
 
 def plan(config):
+    if config['workflow'] not in ('demo', 'custom'):
+        from .scientific.graph import build
+        return build(config)
     specs = modules(config)
     if not config["input"]:
         raise ConfigError("Для плана и запуска нужен --input CSV с колонками id,value")

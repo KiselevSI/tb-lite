@@ -20,6 +20,12 @@ def fingerprint(task, config, tasks, environment, code, input_hash):
                     for key in task.needs}
     payload = dict(module=module, item=task.item, settings=config['settings'], environment=environment,
                    code=code, scripts=scripts, input=input_hash, dependencies=dependencies)
+    if task.module.get('adapter'):
+        payload['scientific'] = config['pipeline']
+        direct = set(task.module.get('external', []) + task.item.get('reads', []) + task.item.get('vcfs', []))
+        if task.item.get('vcf'):
+            direct.add(task.item['vcf'])
+        payload['input'] = {path: input_hash[path] for path in sorted(direct)}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 

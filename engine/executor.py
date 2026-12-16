@@ -36,8 +36,8 @@ def start(task, config, tasks, env_info, run_work, logs, lock_fds=()):
     for alias, source in task.module['inputs'].items():
         producer, output = source.split('.')
         inputs[alias] = [tasks[key].artifacts[output]['path'] for key in task.needs
-                         if tasks[key].module['name'] == producer]
-        if not inputs[alias]:
+                         if tasks[key].module['name'] == producer and output in tasks[key].artifacts]
+        if not inputs[alias] and not task.module.get('join'):
             raise ValueError(f'{task.key}: отсутствует обязательный вход {alias}')
     for name, value in (('record', task.item), ('inputs', inputs), ('settings', config['settings'])):
         atomic_json(metadata / f'{name}.json', value)
@@ -45,7 +45,11 @@ def start(task, config, tasks, env_info, run_work, logs, lock_fds=()):
                   attempt=str(task.attempt), python=env_info['python'],
                   record=str(metadata / 'record.json'), inputs=str(metadata / 'inputs.json'),
                   settings=str(metadata / 'settings.json'))
-    argv = [arg.format_map(values) for arg in task.module['command']]
+    if task.module.get('adapter'):
+        from .scientific.commands import prepare
+        argv = prepare(task, config, tasks, env_info)
+    else:
+        argv = [arg.format_map(values) for arg in task.module['command']]
     task.container_name = 'tb-lite-' + run_work.name.lower() + '-' + task_slug(task.key)[:16] + f'-{task.attempt}'
     argv = environments.command(task, argv, config, env_info)
     worker_config = dict(argv=argv, locks=list(lock_fds), parent=os.getpid(),

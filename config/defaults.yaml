@@ -24,6 +24,36 @@ benchmark:
   interval: 5
 reports:
   skip: false
+pipeline:
+  input_mode: fastq
+  input_dir: null
+  reference: assets/h37rv.fa
+  rd_db: assets/rd/RD.bed
+  is6110: assets/ismap/is6110.fasta
+  spoldb4: assets/spoldb4/spoldb4_reference.tsv
+  chr_name: assets/chr_name/chr.txt
+  levels: assets/tbmix/levels.tsv
+  multiqc_config: assets/multiqc/multiqc_config.yaml
+  snpeff_db: h37rv_custom
+  snpeff_data_dir: assets/SNPEFF_ANNOTATION/data
+  gbk: assets/h37rv.gbk
+  h37rv_feature_table: assets/SNPEFF_ANNOTATION/h37rv_feature_table.txt
+  min_align_pct: 90
+  min_median: 30
+  skip_qc: false
+  skip_kraken: false
+  skip_multiqc: false
+  skip_final_reports: false
+  skip_snp_matrix: false
+  skip_snp_db: false
+  kraken2_db: null
+  kraken2_db_label: null
+  kraken2_db_2: null
+  kraken2_db_label_2: null
+  batch_tag: null
+  shard_size: 500
+  snp_sort_mem: 2G
+  resources: {}
 settings: {}
 environments:
   python:

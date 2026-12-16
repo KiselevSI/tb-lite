@@ -123,13 +123,13 @@ def spoligo(c):
         out.write("Sample\tSpolBin\tSpol8\n")
         codes = read_codes(tables, c.report_threads, combined=out)
     shutil.copyfile(SPOL, c.platform / SPOL)
-    build_tables(codes, logs, ASSETS / "spoldb4/spoldb4_reference.tsv", "tolerant",
+    build_tables(codes, logs, getattr(c, 'spoldb4', ASSETS / "spoldb4/spoldb4_reference.tsv"), "tolerant",
                  c.platform / "spoligo_spacer_counts.tsv", c.platform / "spotyping.full.tsv", c.report_threads)
 
 
 def profiler(c):
     from profiler_parser import write_batch_workbooks
-    write_batch_workbooks(c.paths, ASSETS / "h37rv.gbk", c.profiler_jobs, c.platform, c.general)
+    write_batch_workbooks(c.paths, getattr(c, 'gbk', ASSETS / "h37rv.gbk"), c.profiler_jobs, c.platform, c.general)
 
 
 def is6110_inputs(c):

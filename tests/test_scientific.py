@@ -1,0 +1,242 @@
+"""Scientific migration contracts using tiny generated inputs and existing report fixtures."""
+import copy
+import gzip
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import yaml
+from engine.config import load_config
+from engine.model import plan
+from engine.scientific import control
+from engine.scientific.graph import skip_reason
+from engine.storage import publication_manifest, publish, valid_artifacts
+from engine.state import State
+
+
+class ScientificFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='.tb-migrate-', dir=Path.home())
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.assets = self.root / 'assets'
+        self.assets.mkdir()
+        self.fq = self.root / 'reads.fastq.gz'
+        with gzip.open(self.fq, 'wt') as stream:
+            stream.write('@synthetic\nACGT\n+\nIIII\n')
+        self.csv = self.root / 'samples.csv'
+        self.csv.write_text(f'sample,fastq_1,fastq_2\nA,{self.fq},{self.fq}\nB,{self.fq},\n')
+        p = {}
+        for key in ('reference', 'rd_db', 'is6110', 'spoldb4', 'chr_name', 'levels', 'gbk', 'h37rv_feature_table', 'multiqc_config'):
+            path = self.assets / key
+            path.write_text('synthetic resource\n')
+            p[key] = str(path)
+        cache = self.assets / 'snpeff'
+        cache.mkdir()
+        (cache / 'snpEff.config').write_text('synthetic')
+        p['snpeff_data_dir'] = str(cache)
+        self.options = dict(workflow='wgs', input=str(self.csv), outdir=str(self.root / 'out'), pipeline=p,
+                            resources={'max_cpus': 12, 'max_memory': '24GB', 'max_jobs': 3},
+                            display={'enabled': False, 'refresh_interval': .05})
+
+    def config(self, **updates):
+        return load_config(overrides={**self.options, **updates})
+
+    def run_control(self, payload):
+        cwd = Path.cwd()
+        os.chdir(self.root)
+        try:
+            control.run(payload)
+        finally:
+            os.chdir(cwd)
+        return json.loads((self.root / 'products/decision.json').read_text())
+
+
+class ScientificGraphTests(ScientificFixture):
+    def test_scientific_branches_and_exact_gates(self):
+        tasks = plan(self.config())
+        self.assertIn('shards:cohort', tasks)
+        self.assertIn('matrix_merge:cohort', tasks)
+        self.assertIn('report_final:cohort', tasks)
+        self.assertEqual(tasks['freebayes:A'].module['condition'], ('gate:A', 'passed'))
+        self.assertNotIn('gate:A', tasks['fastqc:A'].needs)
+        self.assertNotIn('snp_finalize:cohort', tasks)  # main.nf publishes shards only
+        self.assertTrue(tasks['ismapper:B'].module['paired_only'])
+        self.assertEqual(tasks['view:A'].cpus, 6)
+        self.assertEqual(tasks['shards:cohort'].memory, 8 * 1024**3)
+
+    def test_fastq_validation_and_legacy_boundary_overlap(self):
+        payload = dict(op='validate_raw', sample='A', reads=[str(self.fq)])
+        self.assertTrue(self.run_control(payload)['valid'])
+        self.fq.write_bytes(b'broken')
+        result = self.run_control(payload)
+        self.assertFalse(result['valid'])
+        self.assertEqual(result['diagnostic'][2], 'reads.fastq.gz:invalid_gzip')
+        wgs, flag = self.root / 'metrics', self.root / 'flag'
+        wgs.write_text('# metadata\nterritory\tmean\tx\tmedian\n1\t31.5\t0\t30\n')
+        flag.write_text('90 + 0 mapped (90.00% : N/A)\n')
+        result = self.run_control(dict(op='gate', sample='A', wgs=str(wgs), flagstat=str(flag), pipeline=self.config()['pipeline']))
+        self.assertTrue(result['passed'])
+        self.assertEqual(result['diagnostic'], ['A', '90.0', '31.5', '30.0'])
+
+    def test_kraken_two_databases_and_skip_switches(self):
+        p = dict(self.options['pipeline'], kraken2_db=str(self.assets), kraken2_db_2=str(self.assets),
+                 kraken2_db_label='DB one', kraken2_db_label_2='DB two', skip_snp_db=True, skip_snp_matrix=True)
+        tasks = plan(self.config(pipeline=p, reports={'skip': True}))
+        self.assertIn('kraken_db2:B', tasks)
+        self.assertIn('combine_db1:cohort', tasks)
+        self.assertNotIn('gate:A', tasks['kraken_db1:A'].needs)
+        self.assertNotIn('shards:cohort', tasks)
+        self.assertNotIn('report_final:cohort', tasks)
+
+    def test_invalid_ids_and_r2_only(self):
+        self.csv.write_text(f'sample,fastq_1,fastq_2\nA,,{self.fq}\n')
+        tasks = plan(self.config())
+        self.assertEqual(tasks['validate_raw:A'].item['reads'], [str(self.fq)])
+        self.csv.write_text(f'sample,fastq_1\n../bad,{self.fq}\n')
+        with self.assertRaisesRegex(ValueError, 'ID'):
+            plan(self.config())
+
+    def test_directory_publication_tracks_nonreport_files_and_cache(self):
+        from engine.model import Task
+        out = self.root / 'out'
+        out.mkdir()
+        state = State(out / 'test.sqlite')
+        self.addCleanup(state.close)
+        task = Task('is:A', dict(outputs={'public': 'public'}, publish={'public': {'path': '', 'policy': 'keep'}}), {'id': 'A'}, ())
+        task.work = self.root / 'work'
+        task.work.mkdir()
+        tree = task.work / 'public/is6110/paired/A/results'
+        tree.mkdir(parents=True)
+        (tree / 'align.bam').write_bytes(b'synthetic alignment')
+        (tree / 'calls_table.txt').write_text('synthetic calls\n')
+        task.artifacts = publish(task, out, 'run', state)
+        task.state = 'success'
+        self.assertTrue(valid_artifacts(task.artifacts))
+        self.assertIn('is6110/paired/A/results/align.bam', publication_manifest({task.key: task}, out))
+        (out / 'is6110/paired/A/results/align.bam').unlink()
+        self.assertFalse(valid_artifacts(task.artifacts))
+
+
+class RealReportAdapters(unittest.TestCase):
+    def test_existing_functions_under_common_scheduler_and_resume(self):
+        import test_batch_reports as fixtures
+        if not fixtures.HAS_EXCEL:
+            self.skipTest('prepared report Python dependencies unavailable')
+        fixture = fixtures.SyntheticReports('runTest')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        out = fixture.root / 'engine'
+        config = fixture.root / 'engine.yaml'
+        config.write_text(yaml.safe_dump(dict(workflow='reports', profile='local',
+            pipeline=dict(input_dir=str(fixture.source), skip_multiqc=True, snp_sort_mem='1M',
+                          gbk=str(fixture.root / 'assets/h37rv.gbk'), spoldb4=str(fixture.root / 'assets/spoldb4/spoldb4_reference.tsv')),
+            resources=dict(max_cpus=8, max_memory='16GB', max_jobs=3), display=dict(enabled=False))))
+        argv = [sys.executable, '-m', 'engine.cli', '--config', str(config), '--outdir', str(out)]
+        environment = dict(os.environ, PATH=str(Path(sys.executable).parent) + ':' + os.environ['PATH'])
+        first = subprocess.run(argv, cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        legacy = fixture.collect('--with-kraken', '--no-progress')
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        from engine.compatibility import compare
+        result = compare(fixture.out, out / 'Reports')
+        self.assertEqual(result['missing'], [])
+        self.assertEqual(result['extra'], [])
+        self.assertEqual(result['changed'], ['tb-platform/snp/import_snp.sql'])
+        old_sql = (fixture.out / 'tb-platform/snp/import_snp.sql').read_text()
+        new_sql = (out / 'Reports/tb-platform/snp/import_snp.sql').read_text()
+        self.assertEqual(old_sql.replace(str(fixture.out), str(out / 'Reports')), new_sql)
+        resumed = subprocess.run(argv + ['--resume'], cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        recovery = json.loads((out / '.tb-lite/recovery.json').read_text())
+        self.assertEqual(recovery['restored'], recovery['total'])
+
+
+class ScientificExecutableGraph(ScientificFixture):
+    def test_full_wgs_commands_publications_filtering_and_resume(self):
+        import test_batch_reports as fixtures
+        if not fixtures.HAS_EXCEL:
+            self.skipTest('prepared report Python dependencies unavailable')
+        fakebin = self.root / 'fake tools'
+        fakebin.mkdir()
+        script = fakebin / 'fake.py'
+        shutil.copyfile(ROOT / 'tests/scientific_fake_tools.py', script)
+        script.chmod(0o755)
+        for name in ('fastp', 'repair.sh', 'bbversion.sh', 'fastqc', 'bwa', 'samtools', 'picard',
+                     'tb_mix.py', 'freebayes', 'bgzip', 'bcftools', 'snpEff', 'tblg', 'SpoTyping.py',
+                     'mosdepth', 'tb-profiler', 'ismap', 'kraken2', 'bracken', 'combine_bracken_outputs.py', 'multiqc', 'SnpSift'):
+            (fakebin / name).symlink_to(script)
+        (self.assets / 'rd_db').write_text('NC_000962.3\t10\t20\tRD_test\n')
+        (self.assets / 'spoldb4').write_text('octal\tsit\n0123\tX\n')
+        (self.assets / 'gbk').write_text('LOCUS       MOCK                       1 bp    DNA     linear   UNK 01-JAN-2000\n'
+                                     'DEFINITION  Dummy.\nACCESSION   MOCK\nORIGIN\n        1 n\n//\n')
+        (self.assets / 'h37rv_feature_table').write_text('# feature\tlocus_tag\tname\tstrand\nCDS\tRv0001\tgene\t+\n')
+        bad = self.root / 'bad.fastq.gz'
+        bad.write_bytes(b'bad gzip')
+        self.csv.write_text('sample,fastq_1,fastq_2\n' + ''.join(
+            f'{sid},{bad if sid == "E" else self.fq},{self.fq if sid == "A" else ""}\n' for sid in 'ABCDE'))
+        options = copy.deepcopy(self.options)
+        options['pipeline'].update(kraken2_db=str(self.assets), kraken2_db_label='first',
+                                   kraken2_db_2=str(self.assets), kraken2_db_label_2='second', snp_sort_mem='1M')
+        configuration = self.root / 'scientific.yaml'
+        configuration.write_text(yaml.safe_dump(options))
+        # Substitute external programs in the test process only. Production PATH
+        # correctly prefers repository scripts such as tb_mix.py and rd_scan.py.
+        driver = """
+import os, sys
+from engine.scientific.commands import Script
+original = Script.__init__
+def fixture_path(self, *args):
+    original(self, *args)
+    import shlex
+    self.lines.insert(3, 'export PATH=' + shlex.quote(os.environ['FAKE_TOOLS']) + ':"$PATH"')
+Script.__init__ = fixture_path
+from engine.cli import main
+sys.exit(main())
+"""
+        argv = [sys.executable, '-c', driver, '--config', str(configuration)]
+        environment = dict(os.environ, FAKE_TOOLS=str(fakebin), PATH=str(fakebin) + ':' + str(Path(sys.executable).parent) + ':' + os.environ['PATH'])
+        result = subprocess.run(argv, cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+        out = Path(options['outdir'])
+        errors = (out / 'logs/error.log').read_text() if (out / 'logs/error.log').exists() else ''
+        self.assertEqual(result.returncode, 0, result.stderr + errors)
+        manifest = json.loads((out / '.tb-lite/publications.json').read_text())['files']
+        # Non-report outputs are mandatory; these checks catch a report-subset migration.
+        required = ('is6110/paired/A/A/retained.bam', 'is6110/paired/A/A/nested/retained.log',
+                    'spotyping/A/A', 'spotyping/A/A.extra.txt', 'annotate_vcf/A/snpEff_summary.html',
+                    'tb-profiler/drug-resist/A/vcf/A.targets.vcf.gz',
+                    'stats/mosdepth/A/A.per-base.bed.gz.csi', 'multiqc/multiqc_data/nested/summary.txt',
+                    'Reports/snp_matrix/ANNOTATION_TABLE.tsv', 'Reports/snp_matrix/FINAL_ANNOTATION_TABLE.tsv',
+                    'kraken2/combined/second.all_samples.txt', 'Reports/general/FINAL_TABLE.xlsx')
+        for path in required:
+            self.assertIn(path, manifest)
+            self.assertTrue((out / path).is_file(), path)
+        self.assertTrue((out / 'fastp/D/D.fastp.json').is_file())
+        self.assertTrue((out / 'fastqc/D/D_fastqc.zip').is_file())
+        self.assertTrue((out / 'tb-mix/D.mix.tsv').is_file())
+        self.assertFalse((out / 'vcf/D').exists())
+        self.assertFalse((out / 'fastp/E').exists())
+        self.assertFalse((out / 'is6110/paired/B').exists())
+        self.assertIn('C\t90.0', (out / 'Reports/general/bad_reads_low_coverage.txt').read_text())
+        self.assertIn('E\traw_invalid_fastq', (out / 'Reports/general/bad_reads_invalid_fastq.txt').read_text())
+        import openpyxl
+        book = openpyxl.load_workbook(out / 'Reports/general/FINAL_TABLE.xlsx')
+        self.assertEqual({row[0] for row in list(book.active.values)[2:]}, {'A', 'B', 'C', 'D'})
+        book.close()
+        with (out / 'Reports/tb-platform/general.tsv').open() as stream:
+            import csv
+            self.assertEqual({r['ID'] for r in csv.DictReader(stream, delimiter='\t')}, {'A', 'B', 'C'})
+        resumed = subprocess.run(argv + ['--resume', '--outdir', str(out)], cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        recovery = json.loads((out / '.tb-lite/recovery.json').read_text())
+        self.assertGreater(recovery['restored'], 100)
+        self.assertEqual(recovery['invalid'], 0)
+        # This is an external-tool contract test; it is not biological parity evidence.

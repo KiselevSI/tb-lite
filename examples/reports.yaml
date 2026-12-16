@@ -1,0 +1,9 @@
+workflow: reports
+profile: docker
+resources:
+  max_cpus: 12
+  max_memory: 24GB
+  max_jobs: 4
+# --input-dir is the published source; --outdir receives Reports/ and state.
+# No original samplesheet is required. Existing standalone --reports-only
+# retains its historical outdir layout (general/ and tb-platform/ directly).

@@ -72,7 +72,7 @@ def _keys(data, template, prefix=""):
     for key, value in data.items():
         if key not in template:
             raise ConfigError(f"Неизвестная настройка: {prefix}{key}")
-        if isinstance(template[key], dict) and key not in ("settings", "environments"):
+        if isinstance(template[key], dict) and key not in ("settings", "environments") and prefix + key != 'pipeline.resources':
             if not isinstance(value, dict):
                 raise ConfigError(f"{prefix}{key}: ожидается mapping")
             _keys(value, template[key], f"{prefix}{key}.")
@@ -84,8 +84,8 @@ def validate(config):
             raise ConfigError(f'{key}: нужна строка')
     if config["profile"] not in ("local", "conda", "docker"):
         raise ConfigError("profile: local, conda или docker (это окружение, не машина)")
-    if config["workflow"] not in ("demo", "custom"):
-        raise ConfigError("Новый движок поддерживает demo/custom. WGS пока запускается через main.nf.")
+    if config["workflow"] not in ("demo", "custom", "wgs", "annotation", "matrix", "reports", "snp-db"):
+        raise ConfigError("workflow: wgs, annotation, matrix, reports, snp-db, demo или custom")
     resources = config["resources"]
     positive(resources["max_cpus"], "max_cpus")
     if resources["max_jobs"] is not None:
@@ -115,7 +115,7 @@ def validate(config):
         if not isinstance(config[key], dict):
             raise ConfigError(f"{key}: ожидается mapping")
     for name, env in config["environments"].items():
-        if not isinstance(env, dict) or set(env) - {"executable", "conda_prefix", "image"}:
+        if not isinstance(env, dict) or set(env) - {"executable", "conda_prefix", "image", "profile"}:
             raise ConfigError(f"Некорректное окружение {name}")
         if any(v is not None and not isinstance(v, str) for v in env.values()):
             raise ConfigError(f"{name}: значения окружения должны быть строками")
@@ -136,6 +136,9 @@ def load_config(user_path=None, overrides=None, saved=None):
     if user.get("stage_file") and isinstance(user["stage_file"], str):
         user["stage_file"] = str((Path(user_path).resolve().parent / user["stage_file"]).resolve())
     config = merge(merge(config, user), overrides)
+    if config['workflow'] not in ('demo', 'custom'):
+        from .scientific.inputs import configure
+        configure(config)
     validate(config)
     for key in ("input", "outdir", "stage_file"):
         if config[key]:

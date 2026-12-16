@@ -19,10 +19,21 @@ from .storage import safe_path
 
 def parser():
     p = argparse.ArgumentParser(prog='tb-lite.sh', allow_abbrev=False,
-        description='TB-Lite: демонстрационный движок без Nextflow; WGS пока через main.nf.',
+        description='TB-Lite: WGS, аннотация, SNP-матрица и отчёты без Nextflow.',
         epilog='Отчёты: ./tb-lite.sh --reports-only --help. --profile задаёт среду; --machine-profile задаёт бюджет машины.')
     for flag in ('input', 'outdir', 'config'):
         p.add_argument('--' + flag)
+    p.add_argument('--workflow', choices=('wgs', 'annotation', 'matrix', 'reports', 'snp-db', 'demo', 'custom'))
+    p.add_argument('--input-mode', choices=('fastq', 'sra'))
+    p.add_argument('--input-dir')
+    for flag in ('reference', 'rd-db', 'is6110', 'spoldb4', 'chr-name', 'levels', 'multiqc-config',
+                 'snpeff-db', 'snpeff-data-dir', 'gbk', 'h37rv-feature-table', 'kraken2-db',
+                 'kraken2-db-label', 'kraken2-db-2', 'kraken2-db-label-2', 'batch-tag'):
+        p.add_argument(*dict.fromkeys(('--' + flag, '--' + flag.replace('-', '_'))), dest=flag.replace('-', '_'))
+    for flag in ('min-align-pct', 'min-median'):
+        p.add_argument('--' + flag, type=float)
+    for flag in ('skip-qc', 'skip-kraken', 'skip-multiqc', 'skip-final-reports', 'skip-snp-matrix', 'skip-snp-db'):
+        p.add_argument('--' + flag, '--' + flag.replace('-', '_'), action='store_true', default=None)
     p.add_argument('--profile', choices=('local', 'conda', 'docker'))
     p.add_argument('--machine-profile', choices=('local', 'cluster'))
     for flag in ('max-cpus', 'max-jobs', 'max-retries'):
@@ -50,9 +61,19 @@ def configuration(args):
                'no_progress': ('display', 'enabled'), 'no_color': ('display', 'colors'),
                'benchmark': ('benchmark', 'enabled'), 'benchmark_interval': ('benchmark', 'interval'),
                'skip_reports': ('reports', 'skip')}
-    for key in ('input', 'outdir', 'profile', 'machine_profile'):
+    for key in ('input', 'outdir', 'profile', 'machine_profile', 'workflow'):
         if getattr(args, key) is not None:
             overrides[key] = getattr(args, key)
+    pipeline_keys = ('input_mode', 'input_dir', 'reference', 'rd_db', 'is6110', 'spoldb4', 'chr_name',
+                     'levels', 'multiqc_config', 'snpeff_db', 'snpeff_data_dir', 'gbk', 'h37rv_feature_table',
+                     'kraken2_db', 'kraken2_db_label', 'kraken2_db_2', 'kraken2_db_label_2', 'batch_tag',
+                     'min_align_pct', 'min_median', 'skip_qc', 'skip_kraken', 'skip_multiqc',
+                     'skip_final_reports', 'skip_snp_matrix', 'skip_snp_db')
+    for key in pipeline_keys:
+        if getattr(args, key) is not None:
+            overrides.setdefault('pipeline', {})[key] = getattr(args, key)
+    if args.input and not args.config and not args.resume and not args.workflow:
+        overrides['workflow'] = 'wgs'
     for key, (section, option) in mapping.items():
         value = getattr(args, key)
         if value is not None:

@@ -25,7 +25,7 @@ def inspect(config, specs):
         if name in result or not spec['enabled'] or (spec.get('report') and config['reports']['skip']):
             continue
         definition = config['environments'][name]
-        profile = config['profile']
+        profile = definition.get('profile', config['profile'])
         info = dict(profile=profile)
         if profile == 'docker':
             image = definition.get('image')
@@ -43,7 +43,7 @@ def inspect(config, specs):
                 prefix = definition.get('conda_prefix')
                 if not prefix or not (Path(prefix) / 'conda-meta').is_dir():
                     raise ValueError(f'{name}: укажите существующий environments.{name}.conda_prefix; создание среды отключено')
-                executable = str(Path(prefix) / 'bin/python')
+                executable = (definition.get('executable') or '/bin/bash') if spec.get('adapter') else str(Path(prefix) / 'bin/python')
                 info['conda_prefix'] = str(Path(prefix).resolve())
                 info['conda_packages'] = {p.name: digest(p) for p in sorted((Path(prefix) / 'conda-meta').glob('*.json'))}
             else:
@@ -52,8 +52,29 @@ def inspect(config, specs):
             if not executable:
                 raise ValueError(f'{name}: интерпретатор не найден')
             info.update(python=executable, version=probe([executable, '--version']))
+            if profile == 'conda' and spec.get('adapter'):
+                info['python'] = definition.get('executable') or str(Path(prefix) / 'bin/python')
             info['executable_sha256'] = digest(Path(executable).resolve())
         result[name] = info
+        if spec.get('adapter') and profile in ('local', 'conda'):
+            from .scientific.catalog import TOOLS
+            from .scientific.commands import VERSIONS
+            from .config import ROOT
+            environment = dict(os.environ)
+            path = environment.get('PATH', '')
+            if info.get('conda_prefix'):
+                path = info['conda_prefix'] + '/bin:' + path
+            path = str(ROOT / 'bin') + ':' + path
+            environment['PATH'] = path
+            info['executables'] = {}
+            for tool in TOOLS.get(name, ()):
+                executable = shutil.which(tool, path=path)
+                if not executable:
+                    raise ValueError(f'{name}: необходимая программа не найдена: {tool}')
+                info['executables'][tool] = dict(path=executable, sha256=digest(Path(executable).resolve()))
+            if name in VERSIONS:
+                program, command_text = VERSIONS[name]
+                info['tool_versions'] = {program: probe(['bash', '-c', '( ' + command_text + ' ) || true'], environment)}
     # Optional tool version commands are part of the environment signature.
     from .config import ROOT
     for spec in specs:
@@ -77,8 +98,17 @@ def command(task, argv, config, environment):
     if environment['profile'] != 'docker':
         return argv
     from .config import ROOT
-    mounts = {str(ROOT): 'ro', str(Path(config['input']).parent): 'ro', config['outdir']: 'rw'}
-    docker = [environment['docker'], 'run', '--rm', '--pull=never', '--network=none',
+    mounts = {str(ROOT): 'ro'}
+    if config.get('input'):
+        mounts[str(Path(config['input']).resolve().parent)] = 'ro'
+    for path in task.module.get('external', []) + getattr(task, 'external_inputs', []) + task.item.get('reads', []) + ([task.item['vcf']] if task.item.get('vcf') else []):
+        path = Path(path).resolve()
+        mounts[str(path if path.is_dir() else path.parent)] = 'ro'
+    if config.get('pipeline', {}).get('input_dir'):
+        mounts[config['pipeline']['input_dir']] = 'ro'
+    mounts[config['outdir']] = 'rw'
+    docker = [environment['docker'], 'run', '--rm', '--pull=never',
+              '--network=bridge' if task.module.get('network') else '--network=none',
               '--name', task.container_name, '--label', 'tb-lite.engine=true',
               '--user', f'{os.getuid()}:{os.getgid()}',
               '--cpus', str(task.cpus), '--memory', str(task.memory), '--memory-swap', str(task.memory)]
@@ -88,6 +118,10 @@ def command(task, argv, config, environment):
         docker += ['-v', f'{path}:{path}:{mode}']
     for variable in ('TMPDIR', 'TMP', 'TEMP'):
         docker += ['-e', f'{variable}={task.work / "tmp"}']
+    docker += ['-e', f'OMP_NUM_THREADS={task.cpus}', '-e', f'OPENBLAS_NUM_THREADS={task.cpus}',
+               '-e', f'HOME={task.work / "tmp"}']
+    if task.module['environment'] in ('snpeff', 'profiler'):
+        docker += ['-e', '_JAVA_OPTIONS=-Xlog:perf+memops=off']
     return docker + ['-w', str(task.work), environment['image_id'], *argv]
 
 
