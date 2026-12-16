@@ -521,3 +521,10 @@ BAM-файлы не сохраняются.
   Отбракованные образцы остаются в `FINAL_TABLE.xlsx` с пустыми полями
   после фильтра, но в `Reports/tb-platform/` не попадают.
 - **ISMapper/IS6110 пустые** — ISMapper работает только с paired-end ридами.
+
+## Независимый демонстрационный движок
+
+Новый `tb-lite.sh --config examples/demo.yaml --input examples/items.csv --outdir ./demo-results`
+выполняет искусственный граф без Nextflow: YAML, общий бюджет CPU/RAM, восстановление,
+панель и бенчмарк. WGS пока остаётся в прежнем Nextflow; интерфейс `--reports-only` сохранён.
+Команды, границы поддержки и результаты проверок: [руководство движка](docs/engine/README.md).

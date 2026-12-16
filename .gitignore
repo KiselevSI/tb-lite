@@ -17,3 +17,6 @@ test_nfcore/
 __pycache__/
 *.pyc
 other/
+
+# Independent engine example output (synthetic artifacts are not source).
+/demo-results/
