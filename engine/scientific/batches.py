@@ -11,13 +11,15 @@ def prepare(config, tasks, out, resume):
     for task in tasks.values():
         if task.module.get('batch'):
             groups[task.module['batch']].append(task)
+    marker = safe_path(out / '.tb-lite/batches.json')
     if not groups:
+        if marker.exists():
+            raise ValueError('batch-size изменён; для запуска без батчей нужен другой outdir')
         return groups
     records = [dict(batch=task.module['batch'], **task.item) for task in tasks.values()
                if task.module['adapter'] == 'validate_raw']
     expected = dict(version=1, input=config['input'], input_sha256=digest(config['input']),
                     input_mode=config['pipeline']['input_mode'], batch_size=config['pipeline']['batch_size'], records=records)
-    marker = safe_path(out / '.tb-lite/batches.json')
     if marker.exists():
         if json.loads(marker.read_text()) != expected:
             raise ValueError('Состав/порядок входа или batch-size изменён; для нового batch plan нужен другой outdir')

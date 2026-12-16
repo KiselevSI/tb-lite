@@ -34,7 +34,7 @@ class ScientificFixture(unittest.TestCase):
             stream.write('@synthetic\nACGT\n+\nIIII\n')
         self.csv = self.root / 'samples.csv'
         self.csv.write_text(f'sample,fastq_1,fastq_2\nA,{self.fq},{self.fq}\nB,{self.fq},\n')
-        p = {'batch_size': 0}  # Explicit legacy/unbounded fixtures; automatic batches tested separately.
+        p = {}  # Default run is unpartitioned; explicit batch mode is tested separately.
         for key in ('reference', 'rd_db', 'is6110', 'spoldb4', 'chr_name', 'levels', 'gbk', 'h37rv_feature_table', 'multiqc_config'):
             path = self.assets / key
             path.write_text('synthetic resource\n')
@@ -69,6 +69,26 @@ class ScientificFixture(unittest.TestCase):
 
 
 class ScientificGraphTests(ScientificFixture):
+    def test_batching_is_opt_in_and_saved_configuration_is_preserved(self):
+        plain = self.config()
+        self.assertEqual(plain['pipeline']['batch_size'], 0)
+        self.assertFalse(any(t.module.get('batch') for t in plan(plain).values()))
+        batched = self.config(pipeline=dict(self.options['pipeline'], batch_size=1))
+        self.assertEqual({t.module.get('batch') for t in plan(batched).values()} - {None}, {1, 2})
+        restored = load_config(saved=batched)
+        self.assertEqual(restored['pipeline']['batch_size'], 1)
+        self.assertEqual(plan(restored)['fastp:B'].module['batch'], 2)
+        disabled = load_config(saved=batched, overrides={'pipeline': {'batch_size': 0}})
+        self.assertFalse(any(t.module.get('batch') for t in plan(disabled).values()))
+        from engine.scientific.batches import prepare
+        out = self.root / 'saved-batch-plan'
+        prepare(batched, plan(batched), out, False)
+        with self.assertRaisesRegex(ValueError, 'batch-size изменён'):
+            prepare(disabled, plan(disabled), out, True)
+        sample_config = load_config(ROOT / 'examples/wgs.yaml')
+        self.assertEqual(sample_config['pipeline']['batch_size'], 0)
+        self.assertEqual(load_config(ROOT / 'examples/batches.yaml')['pipeline']['batch_size'], 500)
+
     def test_all_scientific_stages_fail_after_two_attempts(self):
         import sqlite3
         from contextlib import closing
@@ -444,6 +464,107 @@ sys.exit(main())
         environment = dict(os.environ, FAKE_TOOLS=str(fakebin), PATH=str(fakebin) + ':' + str(Path(sys.executable).parent) + ':' + os.environ['PATH'])
         return argv, environment
 
+    def vcf_input(self, cases):
+        paths = []
+        rows = ['sample,vcf']
+        for sid, count, samples in cases:
+            path = self.root / (sid + ('.vcf.gz' if sid == 'B' else '.vcf'))
+            header = ('##fileformat=VCFv4.2\n##contig=<ID=NC_000962.3,length=10000>\n'
+                      '##INFO=<ID=ANN,Number=.,Type=String,Description="Annotation">\n'
+                      '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+                      '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t' + '\t'.join(samples) + '\n')
+            records = ''.join('NC_000962.3\t%d\t.\tA\tT\t100\tPASS\tANN=T|missense_variant|MODERATE|gene|Rv0001\tGT\t%s\n' %
+                              (i + 1, '\t'.join('1' for _ in samples)) for i in range(count))
+            if path.name.endswith('.gz'):
+                with gzip.open(path, 'wt') as stream: stream.write(header + records)
+            else:
+                path.write_text(header + records)
+            paths.append(path)
+            rows.append(f'{sid},{path}')
+        self.csv.write_text('\n'.join(rows) + '\n')
+        return paths
+
+    def standalone_vcf_command(self, workflow):
+        options = dict(self.options, workflow=workflow)
+        driver, env = self.external_tools(options)
+        sentinel = self.root / 'nextflow-called'
+        fake = Path(env['FAKE_TOOLS']) / 'nextflow'
+        fake.write_text('#!/bin/sh\ntouch "$NEXTFLOW_SENTINEL"\nexit 97\n')
+        fake.chmod(0o755)
+        env['NEXTFLOW_SENTINEL'] = str(sentinel)
+        # Exercise the actual public Bash entry; these modes need no WGS tool overrides.
+        return [str(ROOT / 'tb-lite.sh'), '--config', driver[-1]], env, sentinel
+
+    def test_standalone_annotation_public_entry_renames_samples_and_resumes(self):
+        import hashlib
+        paths = self.vcf_input([('A', 1, ['original_A']), ('B', 1, ['original_B'])])
+        originals = [hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]
+        argv, env, sentinel = self.standalone_vcf_command('annotation')
+        result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.root / 'out'
+        for sid in ('A', 'B'):
+            output = out / f'annotate_vcf/{sid}/{sid}.annotated.ann.vcf'
+            header = next(line for line in output.read_text().splitlines() if line.startswith('#CHROM'))
+            self.assertEqual(header.split('\t')[9:], [sid])
+        self.assertFalse((out / 'fastp').exists())
+        self.assertFalse((out / 'Reports/snp_matrix').exists())
+        self.assertEqual([hashlib.sha256(p.read_bytes()).hexdigest() for p in paths], originals)
+        resumed = subprocess.run(argv + ['--resume', '--outdir', str(out)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        recovery = json.loads((out / '.tb-lite/recovery.json').read_text())
+        self.assertEqual(recovery['restored'], recovery['total'])
+        self.assertFalse(sentinel.exists())
+
+    def test_standalone_matrix_filters_5000_keeps_4999_and_resumes(self):
+        self.vcf_input([('A', 4999, ['old_A']), ('B', 1, ['old_B']), ('C', 5000, ['old_C'])])
+        argv, env, sentinel = self.standalone_vcf_command('matrix')
+        result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.root / 'out'
+        header = (out / 'Reports/snp_matrix/FINAL_ANNOTATION_TABLE.tsv').read_text().splitlines()[0].split('\t')
+        self.assertEqual(header[-2:], ['A', 'B'])
+        self.assertNotIn('C', header)
+        self.assertFalse((out / 'fastp').exists())
+        resumed = subprocess.run(argv + ['--resume', '--outdir', str(out)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        recovery = json.loads((out / '.tb-lite/recovery.json').read_text())
+        self.assertEqual(recovery['restored'], recovery['total'])
+        self.assertFalse(sentinel.exists())
+
+    def test_standalone_matrix_skips_when_only_one_sample_passes(self):
+        import sqlite3
+        from contextlib import closing
+        self.vcf_input([('A', 1, ['old_A']), ('B', 5000, ['old_B'])])
+        argv, env, sentinel = self.standalone_vcf_command('matrix')
+        result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.root / 'out'
+        with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
+            state = db.execute("SELECT status, reason FROM tasks WHERE key='matrix_merge:cohort'").fetchone()
+        self.assertEqual(state[0], 'skipped')
+        self.assertIn('>=2', state[1])
+        self.assertFalse((out / 'Reports/snp_matrix/FINAL_ANNOTATION_TABLE.tsv').exists())
+        self.assertFalse(sentinel.exists())
+
+    def test_standalone_vcf_modes_reject_multisample_with_two_attempts(self):
+        import sqlite3
+        from contextlib import closing
+        self.vcf_input([('A', 1, ['first', 'second'])])
+        argv, env, sentinel = self.standalone_vcf_command('annotation')
+        for workflow in ('annotation', 'matrix'):
+            with self.subTest(workflow=workflow):
+                out = self.root / workflow
+                result = subprocess.run(argv + ['--workflow', workflow, '--outdir', str(out)],
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
+                    count = db.execute("SELECT COUNT(*) FROM attempts WHERE key='prepare_vcf:A' AND status='failed'").fetchone()[0]
+                self.assertEqual(count, 2)
+                self.assertFalse((out / 'annotate_vcf').exists())
+                self.assertFalse((out / 'Reports/snp_matrix').exists())
+        self.assertFalse(sentinel.exists())
+
     def test_three_batches_failure_resume_integrity_and_final_report(self):
         import test_batch_reports as fixtures
         if not fixtures.HAS_EXCEL:
@@ -516,6 +637,11 @@ sys.exit(main())
             cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(changed.returncode, 2, changed.stderr)
         self.assertIn('batch-size изменён', changed.stderr)
+        disabled = subprocess.run(argv + ['--resume', '--outdir', str(out), '--batch-size', '0'],
+            cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual(disabled.returncode, 2, disabled.stderr)
+        self.assertIn('batch-size изменён', disabled.stderr)
+        self.assertEqual(yaml.safe_load((out / '.tb-lite/config.yaml').read_text())['pipeline']['batch_size'], 1)
 
     def test_full_wgs_commands_publications_filtering_and_resume(self):
         import test_batch_reports as fixtures
@@ -574,6 +700,12 @@ sys.exit(main())
         recovery = json.loads((out / '.tb-lite/recovery.json').read_text())
         self.assertGreater(recovery['restored'], 100)
         self.assertEqual(recovery['invalid'], 0)
+        # A failed switch from an ordinary run to batches must preserve its config.
+        changed = subprocess.run(argv + ['--resume', '--outdir', str(out), '--batch-size', '1'],
+            cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual(changed.returncode, 2, changed.stderr)
+        self.assertIn('Отсутствует сохранённый batch plan', changed.stderr)
+        self.assertEqual(yaml.safe_load((out / '.tb-lite/config.yaml').read_text())['pipeline']['batch_size'], 0)
         # A new generation with only rejected samples must not expose old passed
         # samples or an obsolete final table to the standalone report reader.
         self.csv.write_text(f'sample,fastq_1\nD,{self.fq}\nE,{bad}\n')

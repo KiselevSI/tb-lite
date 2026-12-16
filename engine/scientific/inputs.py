@@ -25,7 +25,7 @@ def configure(config):
     from .catalog import ENVIRONMENTS
     p = config['pipeline']
     if p['batch_size'] is None:
-        p['batch_size'] = 100 if config['workflow'] == 'wgs' else 0
+        p['batch_size'] = 0
     if type(p['snp_matrix']) is not bool:
         raise ConfigError('pipeline.snp_matrix: нужен boolean')
     if not isinstance(p['publish_intermediates'], list) or any(

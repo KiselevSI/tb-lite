@@ -155,7 +155,7 @@ def plan(config):
     with Path(config["input"]).open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames) or not {"id", "value"} <= set(reader.fieldnames):
-            raise ConfigError("Демонстрационный вход требует колонки id,value; WGS samplesheet остаётся входом main.nf")
+            raise ConfigError("Демонстрационный вход требует колонки id,value; для WGS samplesheet используйте --workflow wgs")
         items = list(reader)
     ids = set()
     for item in items:

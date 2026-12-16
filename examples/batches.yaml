@@ -1,4 +1,4 @@
-# WGS is automatically batched; this example increases the default 100 to 500.
+# Enable WGS batches of 500; without batch_size a new run is not partitioned.
 workflow: wgs
 profile: docker
 resources:

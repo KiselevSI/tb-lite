@@ -71,6 +71,11 @@ def run(config, tasks, environments=None, resume=False):
                         if target.exists():
                             raise RuntimeError(f'Защищён существующий пользовательский файл: {target}')
             atomic_json(marker, {'version': 1, 'root': str(out)})
+        # Reject changes to a saved batch plan before replacing the resumable
+        # configuration or starting environment preparation.
+        if resume:
+            from .scientific.batches import prepare
+            prepare(config, tasks, out, True)
         with_state = State(out / '.tb-lite/state.sqlite')
         started = time.monotonic()
         meter = None

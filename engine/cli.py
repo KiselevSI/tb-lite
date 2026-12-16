@@ -32,7 +32,7 @@ def parser():
     legacy_input.add_argument('--vcf-list', '--vcf_list')
     legacy_input.add_argument('--vcf-input', '--vcf_input')
     p.add_argument('--vcf-annotation-only', '--vcf_annotation_only', action='store_true')
-    p.add_argument('--batch-size', type=int, help='Образцов в автоматическом WGS-батче (по умолчанию 100; 0 — весь набор без очистки между батчами)')
+    p.add_argument('--batch-size', type=int, help='Включить WGS-батчи по N образцов; без настройки или при 0 — весь набор без разбиения')
     p.add_argument('--snp-matrix', action='store_true', default=None, help='Дополнительно построить SNP-матрицу всей когорты')
     p.add_argument('--publish-intermediates', nargs='+', type=str.lower, choices=('sra', 'bam'),
                    help='Сохранить SRA и/или итоговые BAM с индексами (включая BAM ISMapper); по умолчанию не публикуются')

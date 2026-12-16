@@ -156,7 +156,7 @@ class CompletedBatch(ScientificFixture):
 class PublicationOptions(ScientificFixture):
     def test_cli_and_wgs_defaults(self):
         c = self.config(pipeline=dict(self.options['pipeline'], batch_size=None))
-        self.assertEqual(c['pipeline']['batch_size'], 100)
+        self.assertEqual(c['pipeline']['batch_size'], 0)
         self.assertEqual(c['pipeline']['publish_intermediates'], [])
         self.assertNotIn('matrix_merge:cohort', plan(c))
         args = parser().parse_args(['--workflow', 'wgs', '--input', str(self.csv), '--batch-size', '1',

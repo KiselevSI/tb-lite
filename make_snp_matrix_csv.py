@@ -300,7 +300,7 @@ def build_rows(in_dirs: list[Path], recursive: bool, sanitize: bool, sample_sour
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description='Create sample,vcf CSV input for snp_matrix.nf from one or more directories of VCF files.'
+        description='Create sample,vcf CSV input for TB-Lite --workflow matrix or annotation from VCF directories.'
     )
     ap.add_argument(
         '-i',
@@ -318,7 +318,7 @@ def main() -> None:
     ap.add_argument(
         '--sanitize-sample-ids',
         action='store_true',
-        help="Replace characters unsupported by snp_matrix.nf sample IDs with '_'",
+        help="Replace characters unsupported by TB-Lite sample IDs with '_'",
     )
     ap.add_argument(
         '--sample-source',

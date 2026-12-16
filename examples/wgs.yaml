@@ -13,7 +13,6 @@ pipeline:
   skip_final_reports: false
   snp_matrix: false
   publish_intermediates: []
-  batch_size: 100
   skip_snp_matrix: false
   skip_snp_db: false
 # Supply input/outdir on the CLI. Images and assets must already be prepared.

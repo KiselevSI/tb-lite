@@ -216,7 +216,7 @@ def shard_inputs(c):
 
     sites = tags("sites.", ".tsv.gz")
     if not sites:
-        raise ValueError(f"Нет готовых шардов в {shards}. Для старых запусков есть batch_reports.nf -entry SNP_DB_ONLY.")
+        raise ValueError(f"Нет готовых шардов в {shards}. Для восстановления из аннотированных VCF используйте ./tb-lite.sh --workflow snp-db --input-dir <results> --outdir <new-results>.")
     for prefix, suffix in (("alleles.", ".tsv.gz"), ("vcfrows.", ".tsv.gz"),
                            ("samples.", ".txt"), ("counts.", ".tsv")):
         mismatch = sites ^ tags(prefix, suffix)

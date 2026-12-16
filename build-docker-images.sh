@@ -10,7 +10,7 @@
 #   bash build-docker-images.sh
 #
 # После сборки запускайте пайплайн:
-#   nextflow run main.nf -profile docker
+#   ./tb-lite.sh --workflow wgs --profile docker --input samples.csv --outdir results --max-cpus 12 --max-memory 24GB
 
 set -euo pipefail
 
@@ -144,4 +144,4 @@ echo ""
 echo "=== Готово! ==="
 echo ""
 echo "Запуск пайплайна:"
-echo "  nextflow run main.nf -profile docker"
+echo "  ./tb-lite.sh --workflow wgs --profile docker --input samples.csv --outdir results --max-cpus 12 --max-memory 24GB"

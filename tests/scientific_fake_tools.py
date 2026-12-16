@@ -169,7 +169,11 @@ elif name == 'bcftools':
         text = read(args[-1])
         if cmd == 'reheader':
             sid = Path(option('-s')).read_text().strip()
-            text = vcf([sid])
+            lines = text.splitlines()
+            for i, line in enumerate(lines):
+                if line.startswith('#CHROM'):
+                    lines[i] = '\t'.join(line.split('\t')[:9] + [sid])
+            text = '\n'.join(lines) + '\n'
         put(output, text)
         if '--write-index=tbi' in args:
             put(output + '.tbi')
