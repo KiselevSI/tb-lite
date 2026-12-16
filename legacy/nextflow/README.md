@@ -15,10 +15,14 @@ From the repository root:
 ./nextflow-legacy.sh main --input samples.csv --outdir legacy-results -profile docker
 ./nextflow-legacy.sh reports --outdir legacy-results -profile docker
 ./nextflow-legacy.sh matrix --vcf_input vcfs.csv --outdir legacy-matrix -profile docker
-./run_batches.sh --pipeline "$PWD" --input samples.csv --outdir legacy-results
+./nextflow-legacy.sh batches --pipeline "$PWD" --input samples.csv --outdir legacy-results
 ```
 
 Direct `nextflow run legacy/nextflow/main.nf` also selects this project's config.
 Run old and new implementations into **different** result directories.
-Root `run_batches.sh` is a compatibility wrapper for this legacy batch launcher;
-new scientific runs use `tb-lite.sh --workflow wgs`.
+The root `run_batches.sh` has been removed. The explicit `nextflow-legacy.sh batches`
+entry preserves the old arguments, including translating a repository-root --pipeline
+to legacy/nextflow. New runs use `tb-lite.sh --workflow wgs --batch-size N`.
+
+The full old user guide is [USER_GUIDE.md](USER_GUIDE.md); its scientific and
+technical description is [DOCUMENTATION.md](DOCUMENTATION.md).
