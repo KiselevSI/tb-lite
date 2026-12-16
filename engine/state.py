@@ -1,0 +1,94 @@
+"""Local SQLite state; DELETE journal. NFS support requires the supplied probe."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from .storage import safe_path
+
+SCHEMA = 1
+
+
+class State:
+    def __init__(self, path):
+        path = safe_path(path)
+        for suffix in ('-journal', '-wal', '-shm'):
+            safe_path(str(path) + suffix)
+        exists = path.exists()
+        self.db = sqlite3.connect(path, timeout=5)
+        try:
+            self.db.execute('PRAGMA journal_mode=DELETE')
+            self.db.execute('PRAGMA synchronous=FULL')
+            if self.db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise RuntimeError('Повреждено состояние SQLite')
+            if exists:
+                version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                if version != SCHEMA:
+                    raise RuntimeError(f'Неизвестная версия состояния {version}')
+            else:
+                self.db.executescript('''
+                    CREATE TABLE runs (id TEXT PRIMARY KEY, started REAL, ended REAL, status TEXT, config TEXT);
+                    CREATE TABLE tasks (key TEXT PRIMARY KEY, fingerprint TEXT, status TEXT, artifacts TEXT, reason TEXT);
+                    CREATE TABLE attempts (run TEXT, key TEXT, attempt INTEGER, started REAL, ended REAL,
+                        status TEXT, exit_code INTEGER, queue_s REAL, cpus INTEGER, memory INTEGER,
+                        PRIMARY KEY(run,key,attempt));
+                    CREATE TABLE publications (path TEXT PRIMARY KEY, owner TEXT, sha256 TEXT);
+                    CREATE TABLE events (id INTEGER PRIMARY KEY, run TEXT, time REAL, task TEXT, status TEXT, message TEXT);
+                    PRAGMA user_version=1;
+                ''')
+            self.db.row_factory = sqlite3.Row
+        except BaseException:
+            self.db.close()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def start_run(self, run, config):
+        with self.db:
+            self.db.execute("UPDATE runs SET status='interrupted', ended=? WHERE status IN ('running','paused')", (time.time(),))
+            self.db.execute("UPDATE attempts SET status='interrupted', ended=? WHERE status='running'", (time.time(),))
+            self.db.execute('INSERT INTO runs VALUES (?,?,NULL,?,?)', (run, time.time(), 'running', json.dumps(config)))
+
+    def finish_run(self, run, status):
+        with self.db:
+            self.db.execute('UPDATE runs SET ended=?,status=? WHERE id=?', (time.time(), status, run))
+
+    def previous(self, key):
+        row = self.db.execute('SELECT * FROM tasks WHERE key=?', (key,)).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result['artifacts'] = json.loads(row['artifacts'])
+        return result
+
+    def save(self, task):
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?)',
+                            (task.key, task.fingerprint, task.state, json.dumps(task.artifacts), task.reason))
+
+    def attempt_start(self, run, task):
+        with self.db:
+            self.db.execute('INSERT INTO attempts VALUES (?,?,?,?,NULL,?,NULL,?,?,?)',
+                            (run, task.key, task.attempt, time.time(), 'running',
+                             task.started - task.queued, task.cpus, task.memory))
+
+    def attempt_end(self, run, task):
+        with self.db:
+            self.db.execute('UPDATE attempts SET ended=?,status=?,exit_code=? WHERE run=? AND key=? AND attempt=?',
+                            (time.time(), task.state, task.exit_code, run, task.key, task.attempt))
+
+    def event(self, run, task, status, message):
+        with self.db:
+            self.db.execute('INSERT INTO events(run,time,task,status,message) VALUES (?,?,?,?,?)',
+                            (run, time.time(), task, status, message))
+
+    def owner(self, path):
+        row = self.db.execute('SELECT owner FROM publications WHERE path=?', (path,)).fetchone()
+        return row[0] if row else None
+
+    def claim(self, path, owner, checksum):
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO publications VALUES (?,?,?)', (path, owner, checksum))
