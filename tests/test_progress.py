@@ -1,0 +1,216 @@
+"""Terminal-only regressions: synthetic snapshots, pipes and a real local PTY."""
+import fcntl
+import io
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import termios
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from rich.cells import cell_len
+from rich.console import Console
+from engine.config import load_config
+from engine.progress import Display, counts, render, render_panel
+
+
+def example():
+    groups = []
+    for i, state in enumerate(('success', 'running', 'failed', 'restored', 'pending', 'retry', 'skipped', 'blocked')):
+        programs = [dict(label=f'program_{i}_{j}', state=state, counts=counts([state] * 1000), elapsed=j + 2)
+                    for j in range(7)]
+        groups.append(dict(label=f'Этап {i}', state=state, counts=counts([state] * 1000), programs=programs))
+    return dict(resources=dict(cpus=2, max_cpus=12, jobs=1, max_jobs=4, memory=1024**3, max_memory=24 * 1024**3),
+                actual=dict(cpu_percent=12.3, host_ram=4 * 1024**3, disk_free=30 * 1024**3),
+                profile='conda', machine_profile='local', phase='running', elapsed=123,
+                benchmark=True, benchmark_path='benchmark/test/benchmark.html', resume=False, recovery=None,
+                records=counts(['running'] * 1000), tasks=counts(['success'] * 997 + ['failed'] * 3),
+                groups=groups, events=['FRAME-0'])
+
+
+class ProgressLayoutTests(unittest.TestCase):
+    def test_cells_and_columns_align_at_all_widths(self):
+        data = example()
+        data['groups'][0]['label'] = 'Очень длинное имя этапа 界界'
+        for width in (42, 64, 80, 110, 200):
+            with self.subTest(width=width):
+                lines = render(data, width, 'detailed').splitlines()
+                self.assertTrue(all(cell_len(line) == width for line in lines))
+                starts, metric_starts = set(), set()
+                for line in lines:
+                    bar = re.search('[█░]+', line)
+                    if bar:
+                        starts.add(cell_len(line[:bar.start()]))
+                        metric_starts.add(cell_len(line[:bar.end()]))
+                self.assertEqual(len(starts), 1)
+                self.assertEqual(len(metric_starts), 1)
+
+    def test_pagination_covers_every_program_and_bounds_resizes(self):
+        data = example()
+        for width, height in ((42, 16), (80, 24), (120, 35), (200, 60), (20, 8)):
+            with self.subTest(width=width, height=height):
+                first = render(data, width, 'detailed', True, height=height)
+                match = re.search(r'Страница 1/(\d+)', first)
+                self.assertIsNotNone(match)
+                pages = int(match[1])
+                text = ''
+                for page in range(pages):
+                    frame = render(data, width, 'detailed', True, height=height, page=page)
+                    self.assertLessEqual(len(frame.splitlines()), height)
+                    self.assertTrue(all(cell_len(line) <= width for line in frame.splitlines()))
+                    text += frame
+                if width >= 80:
+                    for group in data['groups']:
+                        for program in group['programs']:
+                            self.assertIn(program['label'], text)
+                self.assertEqual(render(data, width, 'detailed', True, height=height, page=pages), first)
+
+    def test_tiny_window_and_unknown_totals(self):
+        data = example()
+        data['groups'][0]['counts']['total'] = None
+        text = render(data, 100, 'compact')
+        line = next(line for line in text.splitlines() if 'Этап 0' in line)
+        self.assertIn('/?', line)
+        self.assertNotIn('100%', line)
+        for width, height in ((1, 1), (12, 2), (25, 4)):
+            text = render(data, width, height=height)
+            self.assertLessEqual(len(text.splitlines()), height)
+            self.assertTrue(all(cell_len(line) <= width for line in text.splitlines()))
+
+    def test_pending_group_exposes_failed_program(self):
+        data = example()
+        data['groups'][2]['state'] = 'pending'
+        data['groups'][2]['counts'] = counts(['pending'])
+        text = render(data, 120, 'auto')
+        self.assertIn('✗ Этап 2', text)
+        self.assertIn('program_2_0', text)
+
+    def test_colors_no_color_and_pipe_do_not_repeat_frames(self):
+        data = example()
+        output = io.StringIO()
+        console = Console(file=output, force_terminal=True, color_system='standard', no_color=False, width=120)
+        console.print(render_panel(data, 120), soft_wrap=True)
+        self.assertRegex(output.getvalue(), r'\x1b\[[0-9;]*31m')
+        self.assertRegex(output.getvalue(), r'\x1b\[[0-9;]*32m')
+        self.assertRegex(output.getvalue(), r'\x1b\[[0-9;]*36m')
+        for no_color in (False, True):
+            output = io.StringIO()
+            config = load_config(overrides={'display': {'colors': not no_color}})
+            with patch('engine.progress.Console', return_value=Console(file=output, width=120)), Display(config) as display:
+                for i in range(30):
+                    data['events'] = [f'event {i}']
+                    display.update(data, final=True)  # scheduler also forces its first running snapshot
+                data['phase'] = 'success'
+                display.update(data, final=True)
+                display.update(data, final=True)
+            self.assertEqual(output.getvalue().count('╭'), 1)
+            self.assertNotIn('\x1b[', output.getvalue())
+            data['phase'] = 'running'
+
+
+class ProgressPtyTests(unittest.TestCase):
+    def exercise(self, ending='normal', no_color=False):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        original = termios.tcgetattr(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+        command_r, command_w = os.pipe()
+        self.addCleanup(os.close, command_r)
+        self.addCleanup(os.close, command_w)
+        code = '''
+import os
+from engine.config import load_config
+from engine.progress import Display
+from test_progress import example
+config = load_config()
+data = example()
+try:
+    with Display(config, observer=ENDING == 'observer') as display:
+        for i in range(4):
+            if i:
+                os.read(CONTROL, 1)
+            data['events'] = [f'FRAME-{i}']
+            keep = display.update(data)
+            if i == 3 and ENDING == 'exception':
+                raise KeyboardInterrupt
+            if not keep:
+                break
+except KeyboardInterrupt:
+    print('INTERRUPTED')
+if ENDING == 'normal':
+    data['phase'] = 'success'
+    with Display(config) as display:
+        display.update(data, final=True)
+print('RESTORED')
+'''.replace('ENDING', repr(ending)).replace('CONTROL', str(command_r))
+        env = dict(os.environ, TERM='xterm-256color',
+                   PYTHONPATH=os.pathsep.join((str(ROOT), str(ROOT / 'tests'), os.environ.get('PYTHONPATH', ''))))
+        env.pop('NO_COLOR', None)
+        if no_color:
+            env['NO_COLOR'] = '1'
+        process = subprocess.Popen([sys.executable, '-c', code], cwd=ROOT, env=env, stdin=slave,
+                                   stdout=slave, stderr=slave, pass_fds=(command_r,))
+        self.addCleanup(lambda: process.poll() is None and (process.kill(), process.wait()))
+        output = bytearray()
+
+        def until(marker):
+            deadline = time.monotonic() + 10
+            while marker not in output:
+                if time.monotonic() > deadline:
+                    self.fail(f'PTY timeout: {output.decode(errors="replace")}')
+                if select.select([master], [], [], .1)[0]:
+                    output.extend(os.read(master, 65536))
+
+        until(b'FRAME-0')
+        os.write(master, b'd')
+        os.write(command_w, b'1')
+        until(b'FRAME-1')
+        # Resize while a frame taller than the viewport is selected.
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, 64, 0, 0))
+        os.write(master, b'n')
+        os.write(command_w, b'1')
+        until(b'FRAME-2')
+        if ending in ('hidden', 'observer'):
+            os.write(master, b'q')
+        else:
+            os.write(master, b'p')
+        os.write(command_w, b'1')
+        until(b'RESTORED')
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertEqual(termios.tcgetattr(slave), original)
+        text = output.decode()
+        self.assertEqual(text.count('\x1b[?1049h'), 1)
+        self.assertEqual(text.count('\x1b[?1049l'), 1)
+        self.assertIn('\x1b[?25h', text)
+        main_screen = re.sub(r'\x1b\[\?1049h.*?\x1b\[\?1049l', '', text, flags=re.S)
+        self.assertEqual(main_screen.count('TB-Lite'), int(ending == 'normal'))
+        if ending == 'normal':
+            self.assertIn('Этап 7', main_screen)  # Final summary must not leave inaccessible pages.
+        self.assertIn('Страница 2/', text)
+        if no_color:
+            self.assertNotRegex(text, r'\x1b\[[0-9;]+m')
+        else:
+            self.assertRegex(text, r'\x1b\[[0-9;]*36m')
+
+    def test_live_resize_keys_and_one_final_frame(self):
+        self.exercise()
+
+    def test_no_color_restores_terminal(self):
+        self.exercise(no_color=True)
+
+    def test_q_hides_producer_and_closes_observer(self):
+        for ending in ('hidden', 'observer'):
+            with self.subTest(ending=ending):
+                self.exercise(ending)
+
+    def test_exception_restores_terminal(self):
+        self.exercise('exception')

@@ -7,7 +7,6 @@ import select
 import shutil
 import sys
 import termios
-import textwrap
 import time
 import tty
 from collections import Counter
@@ -15,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from rich.console import Console
+from rich.cells import cell_len
 from rich.live import Live
 from rich.text import Text
 
@@ -22,6 +22,9 @@ from .model import GOOD, TERMINAL
 
 SYMBOLS = {'success': '✓', 'restored': '♻', 'failed': '✗', 'skipped': '⊘', 'blocked': '⊘',
            'cancelled': '⊘', 'running': '▶', 'pending': '·', 'retry': '↻'}
+STYLES = {'success': 'green', 'restored': 'blue', 'failed': 'bold red', 'skipped': 'yellow',
+          'blocked': 'yellow', 'cancelled': 'yellow', 'running': 'bold cyan',
+          'pending': 'dim', 'retry': 'yellow', 'paused': 'yellow', 'interrupted': 'yellow'}
 
 
 def number(value):
@@ -99,8 +102,75 @@ def duration(seconds):
     return f'{hours:02}:{seconds // 60:02}:{seconds % 60:02}'
 
 
-def render(data, width=100, mode='auto', keyboard=False, observer=False, view=None):
-    width = max(16, width)
+def fitted(value, width, style='', right=False):
+    """Size by terminal cells, including wide Unicode and styled text."""
+    text = value.copy() if isinstance(value, Text) else Text(str(value), style=style)
+    text.truncate(max(0, width), overflow='ellipsis')
+    text.align('right' if right else 'left', max(0, width))
+    return text
+
+
+def progress_rows(data, mode, width):
+    rows, all_rows = [], []
+    for group in data['groups']:
+        rows.append((group, '', None))
+        all_rows.append((group, '', None))
+        programs = [(program, '  └─ ' if i == len(group['programs']) - 1 else '  ├─ ', program['elapsed'])
+                    for i, program in enumerate(group['programs'])]
+        all_rows.extend(programs)
+        c = group['counts']
+        if mode == 'detailed' or (mode == 'auto' and (c['running'] or c['retry'] or
+                                                    any(p['counts']['failed'] for p in group['programs']))):
+            rows.extend(programs)
+    labels = [prefix + SYMBOLS[row['state']] + ' ' + row['label'] for row, prefix, _ in rows]
+    all_labels = [prefix + SYMBOLS[row['state']] + ' ' + row['label'] for row, prefix, _ in all_rows]
+    digits = max([len(number(row['counts']['total'])) for row, _, _ in all_rows if row['counts']['total'] is not None] + [1])
+    columns = [('bar', '', 12 if width >= 76 else 6), ('done', 'Готово', max(6, digits * 2 + 1)), ('percent', '%', 4)]
+    for key, title, size in [('elapsed', 'Время', 8), ('success', 'Успех', max(5, digits)),
+                             ('failed', 'Ошиб.', max(5, digits)), ('skipped', 'Проп.', max(5, digits)),
+                             ('blocked', 'Входы', max(5, digits)), ('cancelled', 'Прерв.', max(6, digits)),
+                             ('restored', 'Кэш', max(3, digits))]:
+        if sum(col[2] + 1 for col in columns) + size + 1 + 16 <= width:
+            columns.append((key, title, size))
+    name_width = min(max([cell_len(label) for label in all_labels] + [16]), 38,
+                     max(1, width - sum(col[2] + 1 for col in columns)))
+    header = fitted('Этап / программа', name_width, 'bold')
+    for _, title, size in columns:
+        header.append(' ')
+        header.append(fitted(title, size, 'bold', right=True))
+    output = []
+    for (row, _, elapsed), label in zip(rows, labels):
+        c, state = row['counts'], row['state']
+        # A failed program must remain visible even while its group is incomplete.
+        if row.get('programs') and any(p['counts']['failed'] for p in row['programs']):
+            state = 'failed'
+            label = SYMBOLS[state] + label[1:]
+        style = STYLES[state]
+        line = fitted(label, name_width, style)
+        fraction = c['done'] / c['total'] if c['total'] else (None if c['total'] is None else 1)
+        for key, _, size in columns:
+            line.append(' ')
+            if key == 'bar':
+                filled = int((fraction or 0) * size)
+                cell = Text('█' * filled, style=style) + Text('░' * (size - filled), style='dim')
+            else:
+                value = (f"{number(c['done'])}/{number(c['total']) if c['total'] is not None else '?'}" if key == 'done' else
+                         (f'{fraction:.0%}' if fraction is not None else '—') if key == 'percent' else
+                         duration(elapsed) if key == 'elapsed' and elapsed is not None else
+                         '—' if key == 'elapsed' else number(c[key]))
+                cell_style = ('red' if key == 'failed' and c[key] else
+                              'green' if key == 'success' and c[key] else style)
+                cell = fitted(value, size, cell_style, right=True)
+            line.append(cell)
+        output.append(fitted(line, width))
+    return fitted(header, width), output
+
+
+def render_panel(data, width=100, mode='auto', keyboard=False, observer=False, view=None, height=None, page=0):
+    width = max(1, width)
+    if width < 8 or (height is not None and height < 2):
+        return fitted('TB-Lite', width, 'cyan')
+    inner = width - 4
     r, actual = data['resources'], data['actual']
     gb = lambda v: '—' if v is None else f'{v / 1024**3:.2f} GB'
     cpu = '—' if actual.get('cpu_percent') is None else f'{actual["cpu_percent"]:.1f}%'
@@ -109,38 +179,65 @@ def render(data, width=100, mode='auto', keyboard=False, observer=False, view=No
                f"Резерв RAM {gb(r['memory'])}/{gb(r['max_memory'])} · Free disk {gb(actual.get('disk_free'))}",
                f"Фактически на хосте: CPU {cpu} · RAM {gb(actual.get('host_ram'))}",
                f"Benchmark {'ON' if data['benchmark'] else 'OFF'} · Resume {'ON' if data['resume'] else 'OFF'} · {data['phase']}",
-               '', f"Samples {number(data['records']['total'])} · {completion(data['records'])}",
-               f"Штатно пропущено {data['records']['skipped']} · Errors {data['records']['failed']} · Восстановлено {data['records']['restored']}",
-               f"Tasks: {completion(data['tasks'])}", '─' * (width - 4)]
+               f"Samples {number(data['records']['total'])} · {completion(data['records'])}",
+               f"Tasks: {completion(data['tasks'])}"]
     recovery = data.get('recovery')
     if data.get('batches', {}).get('total'):
         batch = data['batches']
-        content += [f"Батчи {batch['done']}/{batch['total']} · текущий {batch['active'] or '—'}", '']
+        content += [f"Батчи {batch['done']}/{batch['total']} · текущий {batch['active'] or '—'}"]
     if recovery:
-        content += ['Resume', f"  Всего задач {recovery['total']} · Восстановлено {recovery['restored']}",
-                    f"  Требуют проверки {recovery['invalid']} · Незавершённые {recovery['unfinished']}", '']
-    for group in data['groups']:
-        c = group['counts']
-        fraction = c['done'] / c['total'] if c['total'] else 1
-        bar = '█' * int(fraction * 12) + '░' * (12 - int(fraction * 12))
-        content.append(f"{SYMBOLS[group['state']]} {group['label']} {bar} {completion(c)}")
-        if mode == 'detailed' or (mode == 'auto' and (c['running'] or c['retry'] or c['failed'])):
-            for i, program in enumerate(group['programs']):
-                branch = '└─' if i == len(group['programs']) - 1 else '├─'
-                content.append(f"  {branch} {SYMBOLS[program['state']]} {program['label']} · {duration(program['elapsed'])} · {completion(program['counts'])}")
-    content += ['─' * (width - 4), 'Последние события', *data['events']]
+        content += [f"Resume: {recovery['restored']}/{recovery['total']} восстановлено · "
+                    f"Проверить {recovery['invalid']} · Незавершённые {recovery['unfinished']}"]
+    header = [fitted(line, inner, STYLES.get(data['phase'], '') if i == 4 else '') for i, line in enumerate(content)]
+    table_header, rows = progress_rows(data, mode, inner)
+    footer = []
+    event_limit = 3 if height is None or height >= 35 else 1
+    for event in data['events'][-event_limit:]:
+        event_style = next((STYLES[state] for state in ('failed', 'cancelled', 'retry', 'success', 'running')
+                            if f' {state}' in event), 'dim')
+        footer.append(fitted(event, inner, event_style))
     if view == 'errors':
-        content += ['Ошибки: logs/errors.tsv и logs/error.log (полный вывод — logs/tasks/)']
+        footer += [fitted('Ошибки: logs/errors.tsv · logs/error.log · logs/tasks/', inner, 'red')]
     if view == 'benchmark':
-        content += [f"Benchmark: {data['benchmark_path']}" if data['benchmark'] else 'Benchmark выключен; просмотр не включает сбор.']
+        footer += [fitted(f"Benchmark: {data['benchmark_path']}" if data['benchmark'] else 'Benchmark выключен', inner, 'cyan')]
     if keyboard:
-        content += ['─' * (width - 4), '[D] Детализация  [E] Ошибки' + ('  [B] Benchmark' if data['benchmark'] else ''),
-                    '[Q] Закрыть наблюдатель; работа продолжается' if observer else '[Q] Скрыть панель; работа продолжается. Ctrl+C — остановка']
-    lines = []
-    for line in content:
-        lines.extend(textwrap.wrap(line, width=width - 4, replace_whitespace=False, drop_whitespace=True) or [''])
-    return '\n'.join(['╭' + ' TB-Lite '.center(width - 2, '─') + '╮',
-                      *['│ ' + line.ljust(width - 4) + ' │' for line in lines], '╰' + '─' * (width - 2) + '╯'])
+        keys = ('[D] Детали  [N/P] Страницы  [E] Ошибки' + ('  [B] Benchmark' if data['benchmark'] else '')
+                if width >= 75 else 'D детали · N/P стр. · E логи' + (' · B бенч' if data['benchmark'] else ''))
+        footer += [fitted(keys, inner, 'cyan'),
+                   fitted('[Q] Закрыть наблюдатель' if observer else '[Q] Скрыть · Ctrl+C остановить', inner, 'dim')]
+    if height is not None:
+        # Always reserve space for the table and navigation; never send an
+        # over-height frame to Live, including on resize or during Live.stop().
+        limit = max(0, height - 2)
+        header = header[:max(1, limit - len(footer) - 4)]
+        footer = footer[-max(0, limit - len(header) - 3):] if limit > len(header) + 3 else []
+        capacity = max(1, limit - len(header) - len(footer) - 2)
+    else:
+        capacity = max(1, len(rows))
+    pages = max(1, (len(rows) + capacity - 1) // capacity)
+    page %= pages
+    visible = rows[page * capacity:(page + 1) * capacity]
+    navigation = (f'Страница {page + 1}/{pages} · строки {page * capacity + 1}–{page * capacity + len(visible)}/{len(rows)}'
+                  if pages > 1 else '─' * inner)
+    lines = header + [table_header] + visible + [fitted(navigation, inner, 'dim')] + footer
+    if height is not None:
+        lines = lines[:max(0, height - 2)]
+    title = Text(' TB-Lite ', style='bold cyan')
+    title.align('center', width - 2, '─')
+    panel = Text()
+    panel.append('╭', style='dim')
+    panel.append(title)
+    panel.append('╮\n', style='dim')
+    for line in lines:
+        panel.append('│ ', style='dim')
+        panel.append(fitted(line, inner))
+        panel.append(' │\n', style='dim')
+    panel.append('╰' + '─' * (width - 2) + '╯', style='dim')
+    return panel
+
+
+def render(data, width=100, mode='auto', keyboard=False, observer=False, view=None, height=None, page=0):
+    return render_panel(data, width, mode, keyboard, observer, view, height, page).plain
 
 
 class HostMetrics:
@@ -180,25 +277,27 @@ class Display:
         self.mode = config['display']['mode']
         self.enabled = config['display']['enabled']
         self.observer = observer
-        self.console = Console(stderr=not observer, no_color=not config['display']['colors'] or 'NO_COLOR' in os.environ)
-        self.interactive = self.enabled and self.console.is_terminal and os.environ.get('TERM') != 'dumb'
+        self.colors = config['display']['colors'] and 'NO_COLOR' not in os.environ
+        self.console = Console(stderr=not observer, no_color=not self.colors)
+        self.interactive = self.enabled and self.console.file.isatty() and self.console.is_terminal and os.environ.get('TERM') != 'dumb'
         self.live = None
         self.key_enabled = False
         self.view = None
         self.previous = None
+        self.last_print = 0
+        self.page = 0
 
     def __enter__(self):
         self.keys = keyboard(self.interactive)
         self.key_enabled = self.keys.__enter__()
-        if self.interactive:
-            self.live = Live(console=self.console, auto_refresh=False, vertical_overflow='visible')
-            self.live.start()
         return self
 
     def __exit__(self, *exc):
-        if self.live:
-            self.live.stop()
-        self.keys.__exit__(*exc)
+        try:
+            if self.live:
+                self.live.stop()
+        finally:
+            self.keys.__exit__(*exc)
 
     def update(self, data, final=False):
         if self.key_enabled and select.select([sys.stdin], [], [], 0)[0]:
@@ -212,20 +311,39 @@ class Display:
                     self.live = None
             elif key == 'd':
                 self.mode = 'compact' if self.mode == 'detailed' else 'detailed'
+                self.page = 0
+            elif key in ('n', 'p'):
+                self.page += 1 if key == 'n' else -1
             elif key == 'e':
                 self.view = 'errors'
             elif key == 'b' and data['benchmark']:
                 self.view = 'benchmark'
         if not self.enabled:
             return True
-        text = render(data, self.console.width, self.mode, self.key_enabled, self.observer, self.view)
+        finished = data['phase'] not in ('running', 'paused')
+        static = finished or (self.observer and final)
+        if self.interactive and not static and self.live is None:
+            self.live = Live(console=self.console, auto_refresh=False, screen=True,
+                             transient=True, vertical_overflow='crop')
+            self.live.start()
+        text = render_panel(data, self.console.width, self.mode, self.key_enabled and not static,
+                            self.observer, self.view, self.console.height if self.interactive and not static else None, self.page)
+        if not self.colors or not self.interactive:
+            text = Text(text.plain)
         if self.live:
-            self.live.update(Text(text), refresh=True)
-        else:
-            key = (data['phase'], data['tasks'], data['events'])
-            if final or key != self.previous:
-                self.console.print(Text(text))
-                self.previous = key
+            self.live.update(text, refresh=True)
+            if not static:
+                return True
+            self.live.stop()
+            self.live = None
+        key = (data['phase'], data['tasks'])
+        if static and key != self.previous:
+            self.console.print(text, soft_wrap=True)
+            self.previous = key
+        elif not static and (self.previous is None or data['phase'] != self.previous[0] or time.monotonic() - self.last_print >= 30):
+            # Pipes/files receive bounded heartbeat lines, not entire frames.
+            self.console.print(Text(f"TB-Lite · {data['phase']} · {duration(data['elapsed'])} · {completion(data['tasks'])}"), soft_wrap=True)
+            self.previous, self.last_print = key, time.monotonic()
         return True
 
 
