@@ -222,7 +222,10 @@ def dr_to_flat_with_maps(path: Union[str, Path]) -> tuple[pd.DataFrame, Dict[str
     - top_map: {flat -> верхний уровень (препарат / Unnamed...)}
     - sub_map: {flat -> нижний уровень (gene_name / Mutation / Freq / Other Variants ...)}
     """
-    raw = pd.read_excel(path, header=[0, 1])  # MultiIndex columns
+    # Pos/Freq are text lists in the profiler workbook, including single values.
+    # Inference would turn "1.00" into a number only when no other sample has
+    # multiple variants in that column. Preserve the source Excel cell types.
+    raw = pd.read_excel(path, header=[0, 1], dtype=object)  # MultiIndex columns
 
     # Ищем колонку Sample
     sample_cols = [
@@ -431,7 +434,9 @@ def main():
             return val
 
     for col in merged.columns:
-        if col not in a.str_cols and merged[col].dtype == "object":
+        # DR fields have already been formatted by the profiler writer. Their
+        # types must not depend on the other samples or on pandas string dtypes.
+        if col not in a.str_cols and col not in top_map and merged[col].dtype == "object":
             merged[col] = merged[col].apply(try_numeric)
 
     # 4) Вывод
