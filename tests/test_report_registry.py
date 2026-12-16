@@ -175,7 +175,7 @@ class RegistryTest(unittest.TestCase):
             session.notifyFlowComplete()
         """
         part = self.run / "1.events"
-        result = subprocess.run(["java", f"-Djava.io.tmpdir={self.root}", "-cp", f"{jar}:{ROOT / 'lib'}",
+        result = subprocess.run(["java", f"-Djava.io.tmpdir={self.root}", "-cp", f"{jar}:{ROOT / 'legacy/nextflow/lib'}",
                                  "groovy.ui.GroovyMain", "-e", script, str(self.source)],
                                 cwd=self.root, env=dict(os.environ, TBLITE_REPORT_EVENTS=str(part)),
                                 capture_output=True, text=True, timeout=30)
