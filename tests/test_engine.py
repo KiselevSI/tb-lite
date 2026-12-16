@@ -418,6 +418,13 @@ class ProgressAndBenchmarkTests(Fixture):
         with patch('engine.benchmark._tree_usage', side_effect=AssertionError('telemetry disabled')):
             self.assertEqual(run(c, plan(c), inspect(c, modules(c))), 0)
 
+    def test_resume_requires_benchmark_flag_again(self):
+        self.invoke('--benchmark')
+        before = list((self.out / 'benchmark').iterdir())
+        self.invoke('--resume')
+        self.assertEqual(list((self.out / 'benchmark').iterdir()), before)
+        self.assertFalse(self.state()['benchmark'])
+
 
 if __name__ == '__main__':
     unittest.main()

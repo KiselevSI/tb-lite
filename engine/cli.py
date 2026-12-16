@@ -64,7 +64,12 @@ def configuration(args):
         saved = read_yaml(safe_path(Path(args.outdir) / '.tb-lite/config.yaml'))
         if args.status and args.no_progress is None:
             overrides.setdefault('display', {})['enabled'] = True
-    return load_config(args.config, overrides, saved)
+    config = load_config(args.config, overrides, saved)
+    # Sampling is opt-in for each invocation, including resume. Stored telemetry
+    # settings supply the interval, never permission to start a new measurement.
+    if not args.status:
+        config['benchmark']['enabled'] = bool(args.benchmark)
+    return config
 
 
 def main(argv=None):
