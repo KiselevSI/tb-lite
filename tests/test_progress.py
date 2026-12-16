@@ -211,37 +211,48 @@ print('RESTORED')
 
         def until(marker):
             deadline = time.monotonic() + 10
-            while marker not in output:
+            def arrived():
+                start = output.find(marker)
+                # FRAME is an event row above the view footer. A PTY read can
+                # end there, before BENCHMARK and the rest of the same frame.
+                return start >= 0 and (not marker.startswith(b'FRAME-') or '╯'.encode() in output[start:])
+            while not arrived():
                 if time.monotonic() > deadline:
                     self.fail(f'PTY timeout: {output.decode(errors="replace")}')
                 if select.select([master], [], [], .1)[0]:
                     output.extend(os.read(master, 65536))
 
+        def send_keys(keys):
+            os.write(master, keys)
+            # The control pipe and PTY are independent: wait until the entire
+            # key sequence reaches the slave before allowing the next frame.
+            deadline = time.monotonic() + 10
+            while struct.unpack('I', fcntl.ioctl(slave, termios.FIONREAD, struct.pack('I', 0)))[0] < len(keys):
+                if time.monotonic() > deadline:
+                    self.fail('PTY input delivery timeout')
+                time.sleep(.005)
+            os.write(command_w, b'1')
+
         until(b'FRAME-0')
-        os.write(master, b'deb' if ending == 'burst' else b'd')
-        os.write(command_w, b'1')
+        send_keys(b'deb' if ending == 'burst' else b'd')
         until(b'FRAME-1')
         if ending == 'burst':
             self.assertIn('BENCHMARK'.encode(), output)
             self.assertIn(b'program_0_', output)
         # Resize while a frame taller than the viewport is selected.
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, 64, 0, 0))
-        os.write(master, b'\x1b[B' if ending == 'burst' else b'n')
-        os.write(command_w, b'1')
+        send_keys(b'\x1b[B' if ending == 'burst' else b'n')
         until(b'FRAME-2')
         if ending == 'history':
-            os.write(master, b's')
-            os.write(command_w, b'1')
+            send_keys(b's')
             until('История терминала'.encode())
-            os.write(master, b's')
-            os.write(command_w, b'1')
+            send_keys(b's')
             until(b'FRAME-4')
-            os.write(master, b'e')
+            send_keys(b'e')
         elif ending in ('hidden', 'observer'):
-            os.write(master, b'q')
+            send_keys(b'q')
         else:
-            os.write(master, b'p')
-        os.write(command_w, b'1')
+            send_keys(b'p')
         until(b'RESTORED')
         self.assertEqual(process.wait(timeout=5), 0)
         self.assertEqual(termios.tcgetattr(slave), original)
