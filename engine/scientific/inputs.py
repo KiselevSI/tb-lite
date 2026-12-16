@@ -12,7 +12,7 @@ from ..storage import digest, tree_files
 
 ASSETS = ('reference', 'rd_db', 'is6110', 'spoldb4', 'chr_name', 'levels',
           'multiqc_config', 'snpeff_data_dir', 'gbk', 'h37rv_feature_table',
-          'kraken2_db', 'kraken2_db_2')
+          'kraken2_db', 'kraken2_db_2', 'profiler_db')
 
 
 def identifier(value, label='sample'):

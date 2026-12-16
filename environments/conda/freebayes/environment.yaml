@@ -1,0 +1,14 @@
+# Standalone engine specification; scientific pins retained from nf-core/freebayes.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::freebayes=1.3.10
+- bioconda::htslib=1.23
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

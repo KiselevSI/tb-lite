@@ -30,7 +30,7 @@ class TaskFailure(RuntimeError):
     pass
 
 
-def run(config, tasks, environments, resume=False):
+def run(config, tasks, environments=None, resume=False):
     config = dict(config, outdir=str(safe_path(config['outdir'])))
     out = Path(config['outdir'])
     budget = Resources(**config['resources'])
@@ -78,8 +78,19 @@ def run(config, tasks, environments, resume=False):
             raise KeyboardInterrupt(f'Сигнал {signum}')
         signal_handlers = {signum: signal.signal(signum, interrupted) for signum in (signal.SIGINT, signal.SIGTERM)}
         try:
+            with_state.start_run(run_id, config)
+            atomic_text(out / '.tb-lite/config.yaml', yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+            atomic_text(out / 'configuration.yaml', yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
             atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, 'running',
                         started, ['Подготовка состояния и проверка восстановления'], None, HostMetrics().read(out)))
+            if environments is None:
+                from .environments import inspect
+                def progress(message):
+                    print(f'Окружения: {message}', file=sys.stderr, flush=True)
+                    with_state.event(run_id, 'environments', 'preparing', message)
+                    atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, 'running',
+                                started, [message], None, HostMetrics().read(out)))
+                environments = inspect(config, [t.module for t in tasks.values()], create=True, progress=progress)
             if config['benchmark']['enabled']:
                 meter = Benchmark(safe_path(out / 'benchmark' / run_id), config['benchmark']['interval'], resume)
             return _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id,
@@ -129,7 +140,6 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     recovery = dict(total=len(tasks), restored=0, invalid=0, unfinished=0) if resume else None
     from .scientific import batches
     batch_groups = batches.prepare(config, tasks, out, resume)
-    state.start_run(run_id, config)
     registry_run = None
     if config['workflow'] not in ('demo', 'custom'):
         from report_registry import begin
@@ -407,6 +417,8 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         key = prefix + task.module['environment']
                         versions[key] = ' '.join((env['version'].splitlines() or [''])[0].split())
                         versions.update(env.get('tools', {}))
+                        if env.get('tbdb'):
+                            versions['tbdb'] = env['tbdb']['commit']
             if config['workflow'] in ('demo', 'custom'):
                 atomic_text(out / 'versions.txt', 'program\tversion\n' + ''.join(f'{k}\t{v}\n' for k, v in sorted(versions.items())))
             if config.get('workflow') not in ('demo', 'custom'):

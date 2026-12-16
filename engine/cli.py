@@ -46,6 +46,10 @@ def parser():
     for flag in ('skip-qc', 'skip-kraken', 'skip-multiqc', 'skip-final-reports', 'skip-snp-matrix', 'skip-snp-db'):
         p.add_argument('--' + flag, '--' + flag.replace('-', '_'), action='store_true', default=None)
     p.add_argument('--profile', choices=('local', 'conda', 'docker'))
+    p.add_argument('--conda-cache', choices=('shared', 'run'), help='Общий кэш в ~/.cache/tb-lite/conda (по умолчанию) или кэш этого outdir')
+    p.add_argument('--conda-cache-dir', help='Явный каталог кэша окружений; имеет приоритет над --conda-cache')
+    p.add_argument('--conda-executable', help='Программа conda или абсолютный путь к ней')
+    p.add_argument('--profiler-db', help='Подготовленная tbdb с закреплённым commit; иначе создаётся автоматически')
     p.add_argument('--machine-profile', choices=('local', 'cluster'))
     for flag in ('max-cpus', 'max-jobs', 'max-retries'):
         p.add_argument('--' + flag, type=int)
@@ -57,7 +61,7 @@ def parser():
     for flag in ('resume', 'keep-temp', 'no-progress', 'no-color', 'benchmark', 'skip-reports', 'watch'):
         p.add_argument('--' + flag, action='store_true', default=None)
     modes = p.add_mutually_exclusive_group()
-    for flag in ('check', 'dry-run', 'print-config', 'status'):
+    for flag in ('check', 'dry-run', 'print-config', 'status', 'prepare-environments'):
         modes.add_argument('--' + flag, action='store_true')
     p.add_argument('--version', action='version', version=f'TB-Lite engine {__version__}')
     return p
@@ -92,6 +96,8 @@ def configuration(args):
                'no_progress': ('display', 'enabled'), 'no_color': ('display', 'colors'),
                'benchmark': ('benchmark', 'enabled'), 'benchmark_interval': ('benchmark', 'interval'),
                'skip_reports': ('reports', 'skip')}
+    mapping.update(conda_cache=('conda', 'cache'), conda_cache_dir=('conda', 'cache_dir'),
+                   conda_executable=('conda', 'executable'))
     for key in ('input', 'outdir', 'profile', 'machine_profile', 'workflow'):
         if getattr(args, key) is not None:
             overrides[key] = getattr(args, key)
@@ -99,7 +105,7 @@ def configuration(args):
                      'levels', 'multiqc_config', 'snpeff_db', 'snpeff_data_dir', 'gbk', 'h37rv_feature_table',
                      'kraken2_db', 'kraken2_db_label', 'kraken2_db_2', 'kraken2_db_label_2', 'batch_tag',
                      'min_align_pct', 'min_median', 'skip_qc', 'skip_kraken', 'skip_multiqc',
-                     'skip_final_reports', 'snp_matrix', 'publish_intermediates', 'skip_snp_matrix', 'skip_snp_db', 'batch_size', 'resume_from')
+                     'skip_final_reports', 'snp_matrix', 'publish_intermediates', 'skip_snp_matrix', 'skip_snp_db', 'batch_size', 'resume_from', 'profiler_db')
     for key in pipeline_keys:
         if getattr(args, key) is not None:
             overrides.setdefault('pipeline', {})[key] = getattr(args, key)
@@ -142,6 +148,17 @@ def main(argv=None):
             from .progress import watch
             return watch(config['outdir'], config, bool(args.watch))
         specs = modules(config)
+        if args.prepare_environments:
+            import signal
+            def interrupted(signum, frame):
+                raise KeyboardInterrupt(f'Сигнал {signum}')
+            previous = signal.signal(signal.SIGTERM, interrupted)
+            try:
+                print(json.dumps(inspect(config, specs, create=True), indent=2, ensure_ascii=False))
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+            print('Окружения подготовлены. Научные задачи не запускались.')
+            return 0
         if args.check:
             print(json.dumps(inspect(config, specs), indent=2, ensure_ascii=False))
             print('Окружения доступны. Задачи не запускались, выходные каталоги не создавались.')
@@ -164,9 +181,8 @@ def main(argv=None):
             return 0
         if not config['outdir']:
             raise ConfigError('Для запуска нужен --outdir')
-        environments = inspect(config, specs)
         from .scheduler import run
-        return run(config, tasks, environments, bool(args.resume))
+        return run(config, tasks, resume=bool(args.resume))
     except KeyboardInterrupt:
         return 130
     except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:

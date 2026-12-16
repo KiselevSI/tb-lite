@@ -79,6 +79,14 @@ def _keys(data, template, prefix=""):
 
 
 def validate(config):
+    conda = config['conda']
+    if conda['cache'] not in ('shared', 'run'):
+        raise ConfigError('conda.cache: shared или run')
+    if conda['cache_dir'] is not None and (not isinstance(conda['cache_dir'], str) or not conda['cache_dir']):
+        raise ConfigError('conda.cache_dir: нужен непустой путь')
+    if not isinstance(conda['executable'], str) or not conda['executable']:
+        raise ConfigError('conda.executable: нужна программа conda')
+    positive(conda['timeout'], 'conda.timeout')
     for key in ('profile', 'workflow', 'machine_profile'):
         if not isinstance(config[key], str):
             raise ConfigError(f'{key}: нужна строка')
@@ -115,7 +123,7 @@ def validate(config):
         if not isinstance(config[key], dict):
             raise ConfigError(f"{key}: ожидается mapping")
     for name, env in config["environments"].items():
-        if not isinstance(env, dict) or set(env) - {"executable", "conda_prefix", "image", "profile"}:
+        if not isinstance(env, dict) or set(env) - {"executable", "conda_prefix", "environment_file", "image", "profile"}:
             raise ConfigError(f"Некорректное окружение {name}")
         if any(v is not None and not isinstance(v, str) for v in env.values()):
             raise ConfigError(f"{name}: значения окружения должны быть строками")
@@ -135,6 +143,11 @@ def load_config(user_path=None, overrides=None, saved=None):
     config = merge(config, saved or {})
     if user.get("stage_file") and isinstance(user["stage_file"], str):
         user["stage_file"] = str((Path(user_path).resolve().parent / user["stage_file"]).resolve())
+    user_environments = user.get('environments', {})
+    if isinstance(user_environments, dict):
+        for definition in user_environments.values():
+            if isinstance(definition, dict) and isinstance(definition.get('environment_file'), str):
+                definition['environment_file'] = str((Path(user_path).resolve().parent / definition['environment_file']).resolve())
     config = merge(merge(config, user), overrides)
     if config['workflow'] not in ('demo', 'custom'):
         from .scientific.inputs import configure
@@ -145,4 +158,11 @@ def load_config(user_path=None, overrides=None, saved=None):
             base = ROOT if key == "stage_file" else Path.cwd()
             # Keep raw paths until safe_path checks every symlink component, including before '..'.
             config[key] = str((base / config[key]).absolute())
+    for definition in config['environments'].values():
+        if definition.get('environment_file'):
+            definition['environment_file'] = str((ROOT / definition['environment_file']).absolute())
+    if config['conda']['cache_dir']:
+        # Persist an absolute path for resume from another working directory;
+        # keep symlink components for the managed cache's safe_path check.
+        config['conda']['cache_dir'] = str(Path(config['conda']['cache_dir']).expanduser().absolute())
     return validate(config)

@@ -1,0 +1,14 @@
+# Standalone engine specification; scientific pins retained from nf-core/sratools/fasterqdump.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::sra-tools=3.2.1
+- conda-forge::pigz=2.8
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

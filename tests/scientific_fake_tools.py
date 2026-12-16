@@ -193,7 +193,8 @@ elif name == 'mosdepth':
     put(prefix + '.per-base.bed.gz.csi')
 elif name == 'tb-profiler':
     prefix = option('--prefix')
-    put('results/' + prefix + '.results.json', '{"drtype":"test"}')
+    database = json.loads((Path(option('--external_db')) / 'variables.json').read_text())
+    put('results/' + prefix + '.results.json', json.dumps({'drtype': 'test', 'pipeline': {'db_version': database['version']}}))
     put('vcf/' + prefix + '.targets.vcf.gz', vcf([prefix]))
 elif name == 'ismap':
     sid = sample(args[args.index('--reads') + 1]).removesuffix('_R1')

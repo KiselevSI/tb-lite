@@ -43,6 +43,14 @@ class ScientificFixture(unittest.TestCase):
         cache.mkdir()
         (cache / 'snpEff.config').write_text('synthetic')
         p['snpeff_data_dir'] = str(cache)
+        from engine.scientific.tbdb import COMMIT
+        database = self.root / 'tbdb'
+        database.mkdir()
+        files = {'ref': 'reference.fa', 'json_db': 'mutations.json', 'snpEff_config': 'snpEff.config'}
+        for name in (*files.values(), 'reference.fa.fai'):
+            (database / name).write_text('synthetic database fixture\n')
+        (database / 'variables.json').write_text(json.dumps({'version': {'commit': COMMIT[:8]}, 'files': files}))
+        p['profiler_db'] = str(database)
         self.options = dict(workflow='wgs', input=str(self.csv), outdir=str(self.root / 'out'), pipeline=p,
                             resources={'max_cpus': 12, 'max_memory': '24GB', 'max_jobs': 3},
                             display={'enabled': False, 'refresh_interval': .05})

@@ -1,0 +1,13 @@
+# Standalone engine specification; scientific pins retained from nf-core/fastqc.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::fastqc=0.12.1
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

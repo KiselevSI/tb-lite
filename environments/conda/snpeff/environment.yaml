@@ -1,0 +1,13 @@
+# Standalone engine specification; scientific pins retained from nf-core/snpeff/snpeff.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::snpeff=5.4.0c
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

@@ -1,6 +1,11 @@
 workflow: demo
 stage_file: stages/demo.yaml
 profile: local
+conda:
+  cache: shared
+  cache_dir: null
+  executable: conda
+  timeout: 3600
 machine_profile: local
 input: null
 outdir: null
@@ -36,6 +41,7 @@ pipeline:
   multiqc_config: assets/multiqc/multiqc_config.yaml
   snpeff_db: h37rv_custom
   snpeff_data_dir: assets/SNPEFF_ANNOTATION/data
+  profiler_db: null
   gbk: assets/h37rv.gbk
   h37rv_feature_table: assets/SNPEFF_ANNOTATION/h37rv_feature_table.txt
   min_align_pct: 90
@@ -61,6 +67,7 @@ pipeline:
 settings: {}
 environments:
   python:
+    environment_file: environments/conda/python/environment.yaml
     executable: null
     conda_prefix: null
     image: null

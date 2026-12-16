@@ -208,6 +208,7 @@ def prepare(task, config, tasks, environment):
         return [environment.get('python', 'python3'), str(ROOT / 'engine/scientific/report_task.py'), str(path)]
     else:
         script = Script(task, config, tasks)
+        script.environment = environment
         build_script(script)
         script.version()
         target = task.work / '.engine/scientific-command.sh'
@@ -426,8 +427,11 @@ def genotype_script(b):
         name = s + '.dedup.chromosome.bam'
         b.raw(f"samtools view -H {q(bam)} | sed 's/SN:NC_000962\\.3/SN:Chromosome/' | samtools reheader - {q(bam)} > {q(name)}")
         b.cmd('samtools', 'index', name)
-        b.cmd('tb-profiler', 'profile', '--threads', n, '--bam', name, '--prefix', s, '--txt', '--call_whole_genome')
+        database = b.environment['tbdb']
+        b.cmd('tb-profiler', 'profile', '--threads', n, '--bam', name, '--prefix', s, '--txt', '--call_whole_genome',
+              *(['--external_db', database['path']] if database.get('path') else []))
         b.required('results/' + s + '.results.json')
+        b.cmd('python', ROOT / 'engine/scientific/verify_tbdb.py', 'results/' + s + '.results.json', database['commit'])
         b.collect('vcf', f'public/tb-profiler/drug-resist/{s}')
         b.collect(q('results/' + s + '.results.json'), f'public/tb-profiler/drug-resist/{s}/results')
     elif op == 'ismapper':

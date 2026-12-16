@@ -1,0 +1,13 @@
+# Standalone engine specification; scientific pins retained from nf-core/bracken/bracken.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::bracken=3.1
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

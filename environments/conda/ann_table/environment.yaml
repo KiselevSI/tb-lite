@@ -1,0 +1,15 @@
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- python=3.12
+- pandas
+- bcftools=1.23.1
+- snpsift=5.4.0c
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

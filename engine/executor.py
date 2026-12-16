@@ -72,8 +72,8 @@ def start(task, config, tasks, env_info, run_work, logs, lock_fds=()):
                        OMP_NUM_THREADS=str(task.cpus), OPENBLAS_NUM_THREADS=str(task.cpus),
                        PYTHONDONTWRITEBYTECODE='1')
     if env_info.get('conda_prefix'):
-        environment['PATH'] = env_info['conda_prefix'] + '/bin:' + environment.get('PATH', '')
-        environment['CONDA_PREFIX'] = env_info['conda_prefix']
+        from .provision import conda_environment
+        environment = conda_environment(env_info['conda_prefix'], environment)
     parent = os.getpid()
     try:
         task.process = subprocess.Popen([sys.executable, ROOT / 'engine/worker.py', metadata / 'command.json'],

@@ -1,0 +1,15 @@
+# Standalone engine specification; scientific pins retained from nf-core/ismapper.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::ismapper=2.0.2
+- conda-forge::python=3.9.6
+- conda-forge::setuptools=49.6.0
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

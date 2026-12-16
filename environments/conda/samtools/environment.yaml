@@ -1,0 +1,14 @@
+# Standalone engine specification; scientific pins retained from nf-core/samtools/stats.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::htslib=1.23.1
+- bioconda::samtools=1.23.1
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

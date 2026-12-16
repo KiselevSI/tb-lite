@@ -1,0 +1,14 @@
+# Standalone engine specification; scientific pins retained from nf-core/bbmap/repair.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::bbmap=39.18
+- pigz=2.8
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

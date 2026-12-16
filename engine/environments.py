@@ -1,4 +1,4 @@
-"""Prepared local/Conda/Docker environments. Never create envs or pull images."""
+"""Inspect tool identity; optionally prepare pinned Conda environments and tbdb."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ def probe(argv, env=None):
     return result.stdout.strip()
 
 
-def inspect(config, specs):
+def inspect(config, specs, *, create=False, progress=None):
     result = {}
     for spec in specs:
         name = spec['environment']
@@ -34,15 +34,20 @@ def inspect(config, specs):
             docker = shutil.which('docker')
             if not docker:
                 raise ValueError('Docker недоступен в PATH')
-            metadata = json.loads(probe([docker, 'image', 'inspect', image]))[0]
+            try:
+                metadata = json.loads(probe([docker, 'image', 'inspect', image]))[0]
+            except ValueError as exc:
+                action = './build-docker-images.sh' if image.startswith('tb-lite/') else f'docker pull {image}'
+                raise ValueError(f'{exc}\nДля подготовки образа {image}: {action}') from exc
             info.update(image=image, image_id=metadata['Id'], python=definition.get('executable') or 'python3', docker=docker)
             # Image identity is verified without launching or downloading a container.
             info['version'] = metadata['Id']
         else:
             if profile == 'conda':
-                prefix = definition.get('conda_prefix')
-                if not prefix or not (Path(prefix) / 'conda-meta').is_dir():
-                    raise ValueError(f'{name}: укажите существующий environments.{name}.conda_prefix; создание среды отключено')
+                from .provision import conda_prefix
+                prefix, preparation = conda_prefix(config, name, definition, create=create, progress=progress)
+                if preparation:
+                    info['preparation'] = preparation
                 executable = (definition.get('executable') or '/bin/bash') if spec.get('adapter') else str(Path(prefix) / 'bin/python')
                 info['conda_prefix'] = str(Path(prefix).resolve())
                 info['conda_packages'] = {p.name: digest(p) for p in sorted((Path(prefix) / 'conda-meta').glob('*.json'))}
@@ -61,9 +66,10 @@ def inspect(config, specs):
             from .scientific.commands import VERSIONS
             from .config import ROOT
             environment = dict(os.environ)
-            path = environment.get('PATH', '')
             if info.get('conda_prefix'):
-                path = info['conda_prefix'] + '/bin:' + path
+                from .provision import conda_environment
+                environment = conda_environment(info['conda_prefix'], environment)
+            path = environment.get('PATH', '')
             path = str(ROOT / 'bin') + ':' + path
             environment['PATH'] = path
             info['executables'] = {}
@@ -107,9 +113,12 @@ def inspect(config, specs):
         command = [arg.format_map(values) for arg in spec['version_command']]
         environment = dict(os.environ)
         if info.get('conda_prefix'):
-            environment['PATH'] = info['conda_prefix'] + '/bin:' + environment.get('PATH', '')
-            environment['CONDA_PREFIX'] = info['conda_prefix']
+            from .provision import conda_environment
+            environment = conda_environment(info['conda_prefix'], environment)
         info.setdefault('tools', {})[spec['name']] = probe(command, environment)
+    if 'profiler' in result and config['workflow'] not in ('demo', 'custom'):
+        from .scientific.tbdb import prepare
+        result['profiler']['tbdb'] = prepare(config, result['profiler'], create=create, progress=progress)
     return result
 
 
@@ -126,6 +135,8 @@ def command(task, argv, config, environment):
     if config.get('pipeline', {}).get('input_dir'):
         mounts[config['pipeline']['input_dir']] = 'ro'
     mounts[config['outdir']] = 'rw'
+    if environment.get('tbdb', {}).get('path'):
+        mounts[environment['tbdb']['path']] = 'ro'
     # A parent bind already exposes its descendants. Preserve nested RW overrides
     # and resolved targets outside input_dir, without O(samples) redundant mounts.
     compact = {}

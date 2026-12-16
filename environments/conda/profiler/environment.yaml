@@ -1,0 +1,15 @@
+# Standalone engine specification; scientific pins retained from local/genotyping/tb_profiler_dr.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- bioconda::tb-profiler=6.6.6
+- bioconda::pathogen-profiler=5.1.0
+- bioconda::samtools=1.23
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

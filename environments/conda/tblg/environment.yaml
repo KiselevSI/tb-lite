@@ -1,0 +1,18 @@
+# Standalone engine specification; scientific pins retained from local/genotyping/tblg.
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- conda-forge::pip
+- conda-forge::python=3.11
+- conda-forge::numpy<2.0
+- conda-forge::pandas<2.0
+- pip:
+  - tblg==0.1.5
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip

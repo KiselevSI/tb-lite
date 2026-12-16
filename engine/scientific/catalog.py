@@ -1,4 +1,5 @@
 """Pinned environments and default resource requests from the legacy graph."""
+from pathlib import Path
 WAVE = 'community.wave.seqera.io/library/'
 ENVIRONMENTS = {
     'host': {'profile': 'local'},
@@ -27,6 +28,11 @@ ENVIRONMENTS = {
     'sra': {'image': 'quay.io/biocontainers/sra-tools:3.2.1--h4304569_1'},
     'sra_dump': {'image': WAVE + 'sra-tools_pigz:4a694d823f6f7fcf'},
 }
+
+for _name, _definition in ENVIRONMENTS.items():
+    if _name != 'host':
+        _definition['environment_file'] = str(Path(__file__).resolve().parents[2] /
+            'environments/conda' / _name / 'environment.yaml')
 
 TOOLS = {
     'fastp': ('fastp',), 'bbmap': ('repair.sh', 'bbversion.sh'), 'fastqc': ('fastqc',),

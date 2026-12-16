@@ -1,0 +1,12 @@
+channels:
+- conda-forge
+- bioconda
+- nodefaults
+dependencies:
+- python=3.12
+- conda-forge::bash
+- conda-forge::coreutils
+- conda-forge::gawk
+- conda-forge::sed
+- conda-forge::grep
+- conda-forge::gzip
