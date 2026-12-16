@@ -1,0 +1,52 @@
+Actual scientific publication paths from successful prepared-Docker smoke runs.
+Inputs are artificial. This is not a paired Nextflow/WGS equivalence report.
+Service files and caches are excluded; their layout is documented separately.
+
+annotation-results/  [run=20261216T044447Z-3840a911; phase=success]
+  annotate_vcf/synthetic/snpEff_summary.html
+  annotate_vcf/synthetic/synthetic.annotated.ann.vcf
+  annotate_vcf/synthetic/synthetic.annotated.csv
+  annotate_vcf/synthetic/synthetic.annotated.genes.txt
+  versions.txt  [runtime tools/environment summary]
+
+matrix-results/  [run=20261216T044732Z-4c5bfc35; phase=success]
+  Reports/snp_matrix/ANNOTATION_TABLE.tsv
+  Reports/snp_matrix/FINAL_ANNOTATION_TABLE.tsv
+  Reports/snp_matrix/cohort.ann.vcf
+  Reports/snp_matrix/cohort.ann.vcf.gz
+  Reports/snp_matrix/cohort.ann.vcf.gz.tbi
+  Reports/snp_matrix/cohort.csv
+  Reports/snp_matrix/cohort.genes.txt
+  Reports/snp_matrix/cohort.merge.vcf.gz
+  Reports/snp_matrix/cohort.merge.vcf.gz.tbi
+  Reports/snp_matrix/snpEff_summary.html
+
+docker-reports/  [run=20261216T050334Z-e10efd6e; phase=success]
+  Reports/general/FINAL_TABLE.xlsx
+  Reports/general/drug_resist.xlsx
+  Reports/tb-platform/drug_resist.xlsx
+  Reports/tb-platform/drug_resist_and_uncertain.xlsx
+  Reports/tb-platform/filter.tbmix.tsv
+  Reports/tb-platform/general.tsv
+  Reports/tb-platform/is6110/duplicate_runs.tsv
+  Reports/tb-platform/is6110/import_stats.tsv
+  Reports/tb-platform/is6110/is6110_import_warnings.tsv
+  Reports/tb-platform/is6110/is6110_removed_hit.tsv
+  Reports/tb-platform/is6110/is6110_sample_summary.tsv
+  Reports/tb-platform/is6110/is6110_site.tsv
+  Reports/tb-platform/is6110/is_element.tsv
+  Reports/tb-platform/is6110/ismapper_run.tsv
+  Reports/tb-platform/is6110/missing_samples.tsv
+  Reports/tb-platform/is6110/sample_is6110_site.tsv
+  Reports/tb-platform/rd.tsv
+  Reports/tb-platform/snp/import_snp.sql
+  Reports/tb-platform/snp/sample_snp_alleles.tsv.gz
+  Reports/tb-platform/snp/samples.txt
+  Reports/tb-platform/snp/snp_db_manifest.tsv
+  Reports/tb-platform/snp/snp_sites.tsv.gz
+  Reports/tb-platform/snp/vcf_table.tsv.gz
+  Reports/tb-platform/spoligo_spacer_counts.tsv
+  Reports/tb-platform/spotyping.full.tsv
+  Reports/tb-platform/spotyping.total.tsv
+  Reports/tb-platform/tblg.total.tsv
+  Reports/tb-platform/tbmix.total.tsv

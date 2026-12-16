@@ -1,6 +1,11 @@
 # Инвентаризация миграции · 16 декабря 2026
 
-Исходная ветка `codex/batch-reports`, HEAD `c47f8db`, перед началом — два
+Обновлено после переноса научного графа: исходные пути `.nf`, `modules/`,
+`subworkflows/`, `workflows/`, `lib/`, `conf/` ниже теперь относительны
+`legacy/nextflow/`. Реализация нового графа — `engine/scientific/`.
+Фактические проверки отделены от наличия адаптеров в [validation.md](validation.md).
+
+Историческая исходная точка первого задания: ветка `codex/batch-reports`, HEAD `c47f8db`, перед началом — два
 локальных коммита (`c88aa76`, `c47f8db`). Их diff: 17 файлов, 1741 добавление,
 100 удалений. Рабочие правки пользователя сохранены; научные настройки не менялись.
 
@@ -14,13 +19,13 @@ Conda Python имеет окружение отчётов, но исходно �
 
 | Вход / режим | Данные и настройки | Публикация | Новый движок / проверка |
 |---|---|---|---|
-| `main.nf` FASTQ → `workflows/tblite.nf` | `--input`/`--samples`, CSV sample,fastq_1,fastq_2; gzip, SE/PE | WGS дерево ниже | Сохранён Nextflow; новый WGS-граф ещё не реализован |
-| `main.nf` SRA | `--sra_ids`, dedup/comments; layout detector | WGS + unsupported layout list | Сохранён; реальный SRA прогон не выполнен |
-| `main.nf --vcf_annotation_only` | `--vcf_list` sample,vcf; один sample на VCF | annotate_vcf + versions.txt | Сохранён; нет сравнительного запуска |
-| `batch_reports.nf` | Готовый `--outdir`, фиксированные glob/checkIfExists | Reports, MultiQC, SNP DB final; fallback shards | Сохранён; glob требуют полный набор входов |
-| `batch_reports.nf -entry SNP_DB_ONLY` | shards, иначе annotate_vcf | Reports/tb-platform/snp, fallback rebuilt shards | Сохранён; standalone требует готовые shards |
-| `snp_matrix.nf` | `--vcf_input` sample,vcf; ≥2 образцов с count <5000 | Reports/snp_matrix | Сохранён; нового адаптера нет |
-| `run_batches.sh` | input/pipeline/input-mode auto,fastq,sra; batch-size; resume-from | WGS батчей + standalone reports; filter lists | Сохранён; очищает свой work после успеха; не запускался |
+| `main.nf` FASTQ → `workflows/tblite.nf` | `--input`/`--samples`, CSV sample,fastq_1,fastq_2; gzip, SE/PE | WGS дерево ниже | `--workflow wgs`: реализован, сквозной искусственный тест команд/публикаций |
+| `main.nf` SRA | `--sra_ids`, dedup/comments; layout detector | WGS + unsupported layout list | `wgs --input-mode sra`: 8 искусственных случаев SE/PE/skip/error/retry; загрузки NCBI не выполнялись |
+| `main.nf --vcf_annotation_only` | `--vcf_list` sample,vcf; один sample на VCF | annotate_vcf + versions.txt | `--workflow annotation`: реальные bcftools/SnpEff Docker на искусственном VCF, exit 0 |
+| `batch_reports.nf` | Готовый `--outdir`, фиксированные glob/checkIfExists | Reports, MultiQC, SNP DB final; fallback shards | `--workflow reports`: функции таблиц проверены против standalone; MultiQC — искусственный контракт |
+| `batch_reports.nf -entry SNP_DB_ONLY` | shards, иначе annotate_vcf | Reports/tb-platform/snp, fallback rebuilt shards | `--workflow snp-db`: финализация и fallback реализованы |
+| `snp_matrix.nf` | `--vcf_input` sample,vcf; ≥2 образцов с count <5000 | Reports/snp_matrix | `--workflow matrix`: 8 реальных Docker-задач на двух искусственных VCF, exit 0 |
+| `run_batches.sh` | input/pipeline/input-mode auto,fastq,sra; batch-size; resume-from | WGS батчей + standalone reports; filter lists | Legacy сохранён. Новый `tb-lite.sh --batch-size N`: один DAG, последовательность, SNP/final reports, validated resume-from; сквозной тест 3 батчей |
 | `run_batch_reports.sh` | `--input-dir` источник, `--outdir` назначение | general/, tb-platform/ | Проверен синтетическими тестами; без MultiQC и матрицы |
 | `tb-lite.sh --reports-only` | Все прежние аргументы сборщика | Как run_batch_reports.sh | Совместимый делегирующий вход |
 | `make_samplesheet.py` | `-i DIR -o CSV` | FASTQ samplesheet | Сохранён |
@@ -94,46 +99,46 @@ OUT/
 
 Для всех `publishDir` способ — `params.mode` (default copy); saveAs исключает
 versions.yml, FASTP оставляет только JSON. `collectFile` записывает прямо в OUT.
-Статус **NF**: сохранён старый путь, адаптер нового научного графа и сравнение
-не выполнены. Статус **R**: новый общий CLI делегирует прежнему сборщику;
-проверены синтетические отчёты, не все профили/нестандартные assets.
-Новое назначение для NF строк обязано совпасть с прежним при будущем переносе.
+Статус **A**: адаптер реализован, контракт проверяется искусственными внешними
+программами; это не биологический паритет. Статус **R**: реальные функции таблиц
+под общим scheduler совпали с standalone на искусственных входах. Отдельные
+реальные Docker-проверки annotation/matrix перечислены в validation.md.
 
 | Режим/условие | Источник | Путь NF, формат | Путь нового запуска | Проверка |
 |---|---|---|---|---|
-| Valid FASTQ | conf/modules.config FASTP | fastp/S/*.fastp.json | тот же (целевой) | NF |
-| !skip_qc | conf/modules.config FASTQC | fastqc/S/*.html, *.zip | тот же (целевой) | NF |
-| До coverage gate | PICARD_COLLECTWGSMETRICS | stats/picard/wgs/S/*_metrics | тот же (целевой) | NF |
-| До gate | PICARD_COLLECTALIGNMENTSUMMARYMETRICS | stats/picard/alignment/S/*.txt | тот же (целевой) | NF |
-| До gate | SAMTOOLS_STATS / FLAGSTAT | stats/samtools/{stats,flagstat}/S/*.{stats,flagstat} | тот же (целевой) | NF |
-| До gate | TB_MIX | tb-mix/S.mix.tsv | тот же (целевой) | NF |
-| После gate | BCFTOOLS_VIEW | vcf/S/*.{vcf,vcf.gz,bcf,bcf.gz,tbi,csi}; default S.vcf.gz+tbi | тот же (целевой) | NF |
-| После gate | BCFTOOLS_STATS | stats/bcftools/*stats.txt | тот же (целевой) | NF |
-| После gate или annotation-only | SNPEFF_SNPEFF / VCF_ANNOTATION_SNPEFF | annotate_vcf/S/*.{ann.vcf,csv,html,genes.txt} | тот же (целевой) | NF |
-| После gate | TBLG | lineage/S.lg.tsv | тот же (целевой) | NF |
-| После gate | modules/local/genotyping/spotyping/main.nf | spotyping/S/S и S.* (включая TSV/log) | тот же (целевой) | NF |
-| После gate, optional outputs | modules/nf-core/mosdepth/main.nf + config | stats/mosdepth/S/*.global.dist.txt, *.summary.txt, *.region.dist.txt, *.per-base.d4, *.{per-base,regions,quantized,thresholds}.bed.gz[.csi] | тот же (целевой) | NF |
-| После MOSDEPTH | RD | rd/S/S.rd.tsv и S.rd.tsv.errors.tsv | тот же (целевой) | NF |
-| После gate | TB_PROFILER_DR | tb-profiler/drug-resist/S/vcf/ целиком, results/S.results.json | тот же (целевой) | NF |
-| PE после gate | ISMAPPER, path results/* | is6110/paired/S/ с полными деревьями результатов, включая возможные BAM/FASTQ/logs | тот же (целевой) | NF |
-| kraken2_db && !skip_kraken, DB2 optional | KRAKEN2_DB1/2 | kraken2/kraken2/D/S/*report.txt | тот же (целевой) | NF |
-| После Kraken | BRACKEN_DB1/2 | kraken2/bracken/D/S/{S.tsv,S.kraken2.report_bracken.txt} | тот же (целевой) | NF |
-| После Bracken | ADD_DB1/2 | kraken2/bracken/D/S/*.add_Unclassified.tsv | тот же (целевой) | NF |
-| После ADD | COMBINE_DB1/2 | kraken2/combined/D.all_samples.txt | тот же (целевой) | NF |
-| !skip_snp_db или rebuild | SNP_DB_SHARDS / REBUILD_SHARDS | snp_db/shards/{sites,alleles,vcfrows}.T.tsv.gz, samples.T.txt, counts.T.tsv | тот же (целевой) | NF |
-| !skip_snp_matrix, ≥2 c count<5000 | ANN_BCFTOOLS_MERGE | Reports/snp_matrix/cohort.merge.vcf.gz[.tbi] | тот же (целевой) | NF |
-| Матрица | ANN_SNPEFF | Reports/snp_matrix/cohort.ann.vcf, *.csv, *.html, *.genes.txt | тот же (целевой) | NF |
-| Матрица | ANN_BCFTOOLS_VIEW | Reports/snp_matrix/cohort.ann.vcf.gz[.tbi/.csi] | тот же (целевой) | NF |
-| Матрица | MAKE_TABLE / POST_PROCESS_TABLE | Reports/snp_matrix/{ANNOTATION_TABLE,FINAL_ANNOTATION_TABLE}.tsv | тот же (целевой) | NF |
-| !skip_multiqc && !skip_reports | MULTIQC | multiqc/*.html, *_data/, optional *_plots/ | тот же (целевой) | NF |
-| Финальные отчёты | FINAL_TABLE saveAs | Reports/general/{FINAL_TABLE,drug_resist}.xlsx (только два файла) | reports OUT/general; batch OUT/Reports/general | R |
-| Финальные отчёты | TB_PLATFORM_TABLES | Reports/tb-platform/{filter.tbmix.tsv,tbmix.total.tsv,tblg.total.tsv,drug_resist.xlsx,drug_resist_and_uncertain.xlsx,general.tsv,spotyping.total.tsv,spotyping.full.tsv,spoligo_spacer_counts.tsv,rd.tsv} | reports OUT/tb-platform; batch OUT/Reports/tb-platform | R |
-| Финальные отчёты, empty допустим | IS6110_TABLES | Reports/tb-platform/is6110/{is_element,is6110_site,ismapper_run,sample_is6110_site,is6110_removed_hit,is6110_sample_summary,import_stats,missing_samples,duplicate_runs,is6110_import_warnings}.tsv | reports OUT/tb-platform/is6110 | R |
-| SNP_DB_FINAL / standalone | SNP_DB_TABLES | Reports/tb-platform/snp/{snp_sites.tsv.gz,sample_snp_alleles.tsv.gz,vcf_table.tsv.gz,samples.txt,snp_db_manifest.tsv,import_snp.sql} | reports OUT/tb-platform/snp | R |
-| WGS, даже skip_reports | subworkflows/local/trimming.nf collectFile | Reports/general/bad_reads_invalid_fastq.txt; batch_reports/filter/bad_reads_invalid_fastq.T.txt | тот же (целевой) | NF |
-| WGS, даже skip_reports | subworkflows/local/filter.nf collectFile | Reports/general/bad_reads_low_coverage.txt; batch_reports/filter/bad_reads_low_coverage.T.txt | тот же (целевой) | NF |
-| SRA, даже skip_reports | subworkflows/local/sra_input.nf collectFile | Reports/general/unsupported_sra_layout.txt; batch_reports/filter/unsupported_sra_layout.T.txt | тот же (целевой) | NF |
-| main.nf, включая annotation-only | subworkflows/local/versions.nf | versions.txt: program/version TSV, sorted unique | тот же (целевой) | NF |
+| Valid FASTQ | conf/modules.config FASTP | fastp/S/*.fastp.json | тот же | A |
+| !skip_qc | conf/modules.config FASTQC | fastqc/S/*.html, *.zip | тот же | A |
+| До coverage gate | PICARD_COLLECTWGSMETRICS | stats/picard/wgs/S/*_metrics | тот же | A |
+| До gate | PICARD_COLLECTALIGNMENTSUMMARYMETRICS | stats/picard/alignment/S/*.txt | тот же | A |
+| До gate | SAMTOOLS_STATS / FLAGSTAT | stats/samtools/{stats,flagstat}/S/*.{stats,flagstat} | тот же | A |
+| До gate | TB_MIX | tb-mix/S.mix.tsv | тот же | A |
+| После gate | BCFTOOLS_VIEW | vcf/S/*.{vcf,vcf.gz,bcf,bcf.gz,tbi,csi}; default S.vcf.gz+tbi | тот же | A |
+| После gate | BCFTOOLS_STATS | stats/bcftools/*stats.txt | тот же | A |
+| После gate или annotation-only | SNPEFF_SNPEFF / VCF_ANNOTATION_SNPEFF | annotate_vcf/S/*.{ann.vcf,csv,html,genes.txt} | тот же | A |
+| После gate | TBLG | lineage/S.lg.tsv | тот же | A |
+| После gate | modules/local/genotyping/spotyping/main.nf | spotyping/S/S и S.* (включая TSV/log) | тот же | A |
+| После gate, optional outputs | modules/nf-core/mosdepth/main.nf + config | stats/mosdepth/S/*.global.dist.txt, *.summary.txt, *.region.dist.txt, *.per-base.d4, *.{per-base,regions,quantized,thresholds}.bed.gz[.csi] | тот же | A |
+| После MOSDEPTH | RD | rd/S/S.rd.tsv и S.rd.tsv.errors.tsv | тот же | A |
+| После gate | TB_PROFILER_DR | tb-profiler/drug-resist/S/vcf/ целиком, results/S.results.json | тот же | A |
+| PE после gate | ISMAPPER, path results/* | is6110/paired/S/ с полными деревьями результатов, включая возможные BAM/FASTQ/logs | тот же | A |
+| kraken2_db && !skip_kraken, DB2 optional | KRAKEN2_DB1/2 | kraken2/kraken2/D/S/*report.txt | тот же | A |
+| После Kraken | BRACKEN_DB1/2 | kraken2/bracken/D/S/{S.tsv,S.kraken2.report_bracken.txt} | тот же | A |
+| После Bracken | ADD_DB1/2 | kraken2/bracken/D/S/*.add_Unclassified.tsv | тот же | A |
+| После ADD | COMBINE_DB1/2 | kraken2/combined/D.all_samples.txt | тот же | A |
+| !skip_snp_db или rebuild | SNP_DB_SHARDS / REBUILD_SHARDS | snp_db/shards/{sites,alleles,vcfrows}.T.tsv.gz, samples.T.txt, counts.T.tsv | тот же | A |
+| !skip_snp_matrix, ≥2 c count<5000 | ANN_BCFTOOLS_MERGE | Reports/snp_matrix/cohort.merge.vcf.gz[.tbi] | тот же | A |
+| Матрица | ANN_SNPEFF | Reports/snp_matrix/cohort.ann.vcf, *.csv, *.html, *.genes.txt | тот же | A |
+| Матрица | ANN_BCFTOOLS_VIEW | Reports/snp_matrix/cohort.ann.vcf.gz[.tbi/.csi] | тот же | A |
+| Матрица | MAKE_TABLE / POST_PROCESS_TABLE | Reports/snp_matrix/{ANNOTATION_TABLE,FINAL_ANNOTATION_TABLE}.tsv | тот же | A |
+| !skip_multiqc && !skip_reports | MULTIQC | multiqc/*.html, *_data/, optional *_plots/ | тот же | A |
+| Финальные отчёты | FINAL_TABLE saveAs | Reports/general/{FINAL_TABLE,drug_resist}.xlsx (только два файла) | OUT/Reports/general; standalone OUT/general | R |
+| Финальные отчёты | TB_PLATFORM_TABLES | Reports/tb-platform/{filter.tbmix.tsv,tbmix.total.tsv,tblg.total.tsv,drug_resist.xlsx,drug_resist_and_uncertain.xlsx,general.tsv,spotyping.total.tsv,spotyping.full.tsv,spoligo_spacer_counts.tsv,rd.tsv} | OUT/Reports/tb-platform; standalone OUT/tb-platform | R |
+| Финальные отчёты, empty допустим | IS6110_TABLES | Reports/tb-platform/is6110/{is_element,is6110_site,ismapper_run,sample_is6110_site,is6110_removed_hit,is6110_sample_summary,import_stats,missing_samples,duplicate_runs,is6110_import_warnings}.tsv | OUT/Reports/tb-platform/is6110 | R |
+| SNP_DB_FINAL / standalone | SNP_DB_TABLES | Reports/tb-platform/snp/{snp_sites.tsv.gz,sample_snp_alleles.tsv.gz,vcf_table.tsv.gz,samples.txt,snp_db_manifest.tsv,import_snp.sql} | OUT/Reports/tb-platform/snp | R |
+| WGS, даже skip_reports | subworkflows/local/trimming.nf collectFile | Reports/general/bad_reads_invalid_fastq.txt; batch_reports/filter/bad_reads_invalid_fastq.T.txt | тот же | A |
+| WGS, даже skip_reports | subworkflows/local/filter.nf collectFile | Reports/general/bad_reads_low_coverage.txt; batch_reports/filter/bad_reads_low_coverage.T.txt | тот же | A |
+| SRA, даже skip_reports | subworkflows/local/sra_input.nf collectFile | Reports/general/unsupported_sra_layout.txt; batch_reports/filter/unsupported_sra_layout.T.txt | тот же | A |
+| main.nf, включая annotation-only | subworkflows/local/versions.nf | versions.txt: program/version TSV, sorted unique | тот же | A |
 
 Не публикуются: prefetched SRA (enabled:false), SRA FASTQ, trimmed/repaired FASTQ,
 картирование BAM/BAI (publish закомментирован), raw FreeBayes/norm VCF,
@@ -142,7 +147,7 @@ COUNT_VARIANTS, PREPARE intermediates. BAM внутри ISMapper — отдел�
 ## Служебные файлы и ограничения отчётов
 
 `.tb-lite/report-inputs.json` хранит лишь 12 классов входов отчётов. Полный
-реестр публикаций нового движка должен быть отдельным. Собственный сборщик
+реестр публикаций нового движка — отдельный .tb-lite/publications.json. Собственный сборщик
 пишет `.batch-reports-resume/`, `.batch-reports-status.txt`, `.batch-reports.lock`,
 logs/ и, по флагу, benchmark/ID/{summary.tsv,resources.tsv,tasks.tsv,benchmark.html}.
 В batch его outdir — OUT/Reports, logs — OUT/batch_reports/logs.
@@ -162,12 +167,18 @@ batch_N/{trace.tsv,report.html,timeline.html}, attempts/, per_*.tsv, summary.*.
 5. Batch profile local означает отсутствие -profile, но default Docker enabled.
 6. batch_reports.nf и snp_matrix.nf не вызывают VERSIONS.
 7. Standalone reports используют фиксированные ASSETS/h37rv.gbk и spoldb4;
-   Nextflow принимает params.gbk/spoldb4. Нестандартные assets не эквивалентны.
+   Nextflow принимает params.gbk/spoldb4. Новый общий report adapter передаёт
+   pipeline.gbk/spoldb4 в те же функции; standalone сохраняет свои прежние defaults.
 8. Standalone не создаёт MultiQC/матрицу и не восстанавливает shards из VCF.
+9. Legacy batch перезаписывал combined Kraken и versions последним батчем.
+   Новый batch DAG объединяет весь selected cohort; это явное исправление потери
+   ранних результатов. Batch plan закреплён в outdir и проверяется при resume;
+   произвольный `$PWD/.batches` и неподтверждённый resume-from не переиспользуются.
 
 Существующие каталоги биорезультатов не использовались: нет связанного с ними
 полного набора исходных параметров для сравнительной проверки. Нужны отдельные
 контрольные прогоны SE/PE, SRA, annotation-only, SNP matrix, Kraken DB1/DB2,
 skip_* комбинаций, custom assets и Conda/Docker/Singularity/Kubernetes.
-Пока нет реализации и проверки этих научных графов, полная совместимость
-не подтверждена и переход с Nextflow не разрешён критерием §13 задания.
+Все перечисленные научные стадии реализованы для local/Conda/Docker. Полный биологический паритет
+WGS ещё не подтверждён: нет сравнительного запуска старой и новой реализации
+на согласованном SE/PE/SRA/Kraken наборе. Критерий удаления legacy не выполнен.

@@ -1,12 +1,43 @@
 # TB-Lite
 
-Nextflow DSL2-пайплайн для WGS-анализа *Mycobacterium tuberculosis*: от FASTQ
+Пайплайн для WGS-анализа *Mycobacterium tuberculosis*: от FASTQ
 (или SRA accession) до лекарственной устойчивости, линий, сполиготипа, RD,
 IS6110, SNP-матрицы и таблиц для TB Platform. Референс — H37Rv.
 
 Этот файл — быстрый старт: как запускать и что получится на выходе.
 Как пайплайн устроен внутри, какие инструменты и параметры используются —
 в [DOCUMENTATION.md](DOCUMENTATION.md).
+
+## Новый движок без Nextflow
+
+Научный граф перенесён в `engine/scientific/`: WGS FASTQ/SRA, аннотация VCF,
+SNP-матрица, Kraken, SNP DB и отчёты используют общий Python-планировщик.
+Подготовленный Python с PyYAML/Rich управляет уже установленными инструментами
+или готовыми Docker/Conda-средами. Автоматических установок и загрузок образов нет.
+
+```bash
+./tb-lite.sh --config examples/wgs.yaml --input samples.csv --outdir results --dry-run
+./tb-lite.sh --config examples/wgs.yaml --input samples.csv --outdir results
+./tb-lite.sh --outdir results --resume
+./tb-lite.sh --status --watch --outdir results
+# Последовательные батчи с общей финализацией:
+./tb-lite.sh --config examples/batches.yaml --input samples.csv --outdir batch-results
+```
+
+Пути пользовательских результатов сохраняют прежний контракт `results/`.
+Команды других режимов и границы поддержки: [научный граф](docs/engine/scientific.md),
+[движок](docs/engine/README.md), [готовность и проверки](docs/engine/validation.md).
+Сквозные искусственные проверки не заменяют сравнение биологических результатов.
+
+## Сохранённый пайплайн Nextflow
+
+Ниже — прежнее руководство запуска. Его исходники и конфигурация находятся
+в `legacy/nextflow/`; вместо `nextflow run main.nf` используйте
+`./nextflow-legacy.sh main`, для прежних reports/matrix — соответственно
+`./nextflow-legacy.sh reports` и `./nextflow-legacy.sh matrix`.
+Корневой `run_batches.sh` сохраняет старый batch-интерфейс и вызывает legacy.
+Новый WGS не требует ручного разбиения списка: `--batch-size` включает
+последовательные батчи внутри общего графа, с проверяемым `--resume-from`.
 
 ## Содержание
 
@@ -522,9 +553,10 @@ BAM-файлы не сохраняются.
   после фильтра, но в `Reports/tb-platform/` не попадают.
 - **ISMapper/IS6110 пустые** — ISMapper работает только с paired-end ридами.
 
-## Независимый демонстрационный движок
+## Искусственный пример движка
 
 Новый `tb-lite.sh --config examples/demo.yaml --input examples/items.csv --outdir ./demo-results`
 выполняет искусственный граф без Nextflow: YAML, общий бюджет CPU/RAM, восстановление,
-панель и бенчмарк. WGS пока остаётся в прежнем Nextflow; интерфейс `--reports-only` сохранён.
+панель и бенчмарк. Это пример инфраструктуры; научный запуск использует `examples/wgs.yaml`.
+Интерфейс самостоятельной сборки `--reports-only` сохранён.
 Команды, границы поддержки и результаты проверок: [руководство движка](docs/engine/README.md).
