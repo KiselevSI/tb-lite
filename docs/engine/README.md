@@ -65,10 +65,12 @@ YAML-ключи, неверные типы, циклы, неизвестные �
 | min-free-disk, keep-temp | Пауза новых задач при нехватке места; сохранение временных |
 | error-strategy, max-retries | Глобальная политика demo/custom DAG; у научного приложения фиксированы две попытки и остановка после ошибки, см. scientific.md |
 | resume | Проверка результатов, входов, значимых настроек, среды, кода и зависимостей |
-| batch-size, resume-from | Последовательные WGS/SRA батчи и проверяемый пропуск готовых ранних батчей |
+| batch-size, resume-from | WGS/SRA: автоматически по 100 образцов, очистка завершённого батча, проверяемые контрольные точки |
+| snp-matrix | Дополнительная SNP-матрица WGS; по умолчанию выключена |
+| publish-intermediates sra bam | Необязательная публикация SRA и/или итоговых BAM с индексами, включая BAM ISMapper |
 | progress auto/compact/detailed, no-progress, no-color | Панель производителя |
 | benchmark, benchmark-interval | Только явно включённые расширенные метрики |
-| skip-reports | Demo/custom: report:true; научный граф: финальные таблицы и MultiQC; batch: также SNP finalization |
+| skip-reports | Demo/custom: report:true; WGS: финальные таблицы, MultiQC и SNP finalization |
 | status, watch | Чтение снимка, независимое от no-progress производителя |
 | check, dry-run, print-config, version, help | Проверки/справка без вычислений |
 

@@ -10,6 +10,20 @@
 останавливают запуск с ошибкой. Вложенные повторы SRA удалены. Это отличие
 от сохранённого Nextflow, а не изменение научных фильтров или публикаций.
 
+После сравнения пользовательских результатов согласованы новые отличия от legacy:
+
+- IS6110: `is6110/<sample>/<files>` без `paired/`, повторного sample и IS6110-подпапки.
+- WGS автоматически разбивается по 100 образцов; после успешного батча очищаются
+  private cache/work с сохранением проверяемой контрольной точки и публикаций.
+- `Reports/tb-platform/snp/` финализируется также в обычном WGS, если не отключён.
+- SNP-матрица WGS требует `--snp-matrix`; MultiQC независимо управляется своим флагом.
+- `--publish-intermediates sra bam` выбирает SRA и/или итоговый dedup BAM с индексом
+  и BAM ISMapper. Без выбора SRA/BAM не публикуются; основные пути — `sra/S/` и `bam/S/`.
+- RD SQLite исключён, IS6110-таблицы ссылаются на публичные файлы, versions.txt
+  сохраняет двухколоночный TSV. DR Excel сохраняет типы исходного workbook.
+
+Дерево ниже описывает сохранённый Nextflow; новые исключения перечислены здесь.
+
 Историческая исходная точка первого задания: ветка `codex/batch-reports`, HEAD `c47f8db`, перед началом — два
 локальных коммита (`c88aa76`, `c47f8db`). Их diff: 17 файлов, 1741 добавление,
 100 удалений. Рабочие правки пользователя сохранены; научные настройки не менялись.
@@ -25,7 +39,7 @@ Conda Python имеет окружение отчётов, но исходно �
 | Вход / режим | Данные и настройки | Публикация | Новый движок / проверка |
 |---|---|---|---|
 | `main.nf` FASTQ → `workflows/tblite.nf` | `--input`/`--samples`, CSV sample,fastq_1,fastq_2; gzip, SE/PE | WGS дерево ниже | `--workflow wgs`: реализован, сквозной искусственный тест команд/публикаций |
-| `main.nf` SRA | `--sra_ids`, dedup/comments; layout detector | WGS + unsupported layout list | `wgs --input-mode sra`: искусственные SE/PE/skip/error/retry; реальный пользовательский запуск дошёл до mosdepth. У всех этапов нового приложения две попытки, затем ошибка; сквозной паритет ещё не подтверждён |
+| `main.nf` SRA | `--sra_ids`, dedup/comments; layout detector | WGS + unsupported layout list | `wgs --input-mode sra`: пользовательский Conda WGS завершён для двух образцов; новый контракт публикации/очистки проверен искусственными SE/PE/skip/error/retry. У всех этапов две попытки, затем ошибка; полный паритет ещё не подтверждён |
 | `main.nf --vcf_annotation_only` | `--vcf_list` sample,vcf; один sample на VCF | annotate_vcf + versions.txt | `--workflow annotation`: реальные bcftools/SnpEff Docker на искусственном VCF, exit 0 |
 | `batch_reports.nf` | Готовый `--outdir`, фиксированные glob/checkIfExists | Reports, MultiQC, SNP DB final; fallback shards | `--workflow reports`: функции таблиц проверены против standalone; MultiQC — искусственный контракт |
 | `batch_reports.nf -entry SNP_DB_ONLY` | shards, иначе annotate_vcf | Reports/tb-platform/snp, fallback rebuilt shards | `--workflow snp-db`: финализация и fallback реализованы |
@@ -125,7 +139,7 @@ versions.yml, FASTP оставляет только JSON. `collectFile` запи
 | После gate, optional outputs | modules/nf-core/mosdepth/main.nf + config | stats/mosdepth/S/*.global.dist.txt, *.summary.txt, *.region.dist.txt, *.per-base.d4, *.{per-base,regions,quantized,thresholds}.bed.gz[.csi] | тот же | A |
 | После MOSDEPTH | RD | rd/S/S.rd.tsv и S.rd.tsv.errors.tsv | тот же | A |
 | После gate | TB_PROFILER_DR | tb-profiler/drug-resist/S/vcf/ целиком, results/S.results.json | тот же | A |
-| PE после gate | ISMAPPER, path results/* | is6110/paired/S/ с полными деревьями результатов, включая возможные BAM/FASTQ/logs | тот же | A |
+| PE после gate | ISMAPPER, path results/* | is6110/paired/S/ с полными деревьями результатов, включая возможные BAM/FASTQ/logs | is6110/S/ плоско; BAM/BAI только по publish-intermediates bam | A |
 | kraken2_db && !skip_kraken, DB2 optional | KRAKEN2_DB1/2 | kraken2/kraken2/D/S/*report.txt | тот же | A |
 | После Kraken | BRACKEN_DB1/2 | kraken2/bracken/D/S/{S.tsv,S.kraken2.report_bracken.txt} | тот же | A |
 | После Bracken | ADD_DB1/2 | kraken2/bracken/D/S/*.add_Unclassified.tsv | тот же | A |
@@ -145,7 +159,7 @@ versions.yml, FASTP оставляет только JSON. `collectFile` запи
 | SRA, даже skip_reports | subworkflows/local/sra_input.nf collectFile | Reports/general/unsupported_sra_layout.txt; batch_reports/filter/unsupported_sra_layout.T.txt | тот же | A |
 | main.nf, включая annotation-only | subworkflows/local/versions.nf | versions.txt: program/version TSV, sorted unique | тот же | A |
 
-Не публикуются: prefetched SRA (enabled:false), SRA FASTQ, trimmed/repaired FASTQ,
+В legacy не публикуются: prefetched SRA (enabled:false), SRA FASTQ, trimmed/repaired FASTQ,
 картирование BAM/BAI (publish закомментирован), raw FreeBayes/norm VCF,
 COUNT_VARIANTS, PREPARE intermediates. BAM внутри ISMapper — отдельная публикация.
 
@@ -180,8 +194,9 @@ batch_N/{trace.tsv,report.html,timeline.html}, attempts/, per_*.tsv, summary.*.
    ранних результатов. Batch plan закреплён в outdir и проверяется при resume;
    произвольный `$PWD/.batches` и неподтверждённый resume-from не переиспользуются.
 
-Существующие каталоги биорезультатов не использовались: нет связанного с ними
-полного набора исходных параметров для сравнительной проверки. Нужны отдельные
+Позже по запросу пользователя сравнены его реальные old/new каталоги: общий
+образец DRR034340 воспроизвёл 1418 VCF-записей и аннотации; состав второго
+образца, среды и tbdb различались (подробности в validation.md). Нужны отдельные
 контрольные прогоны SE/PE, SRA, annotation-only, SNP matrix, Kraken DB1/DB2,
 skip_* комбинаций, custom assets и Conda/Docker/Singularity/Kubernetes.
 Все перечисленные научные стадии реализованы для local/Conda/Docker. Полный биологический паритет

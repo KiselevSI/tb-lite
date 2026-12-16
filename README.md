@@ -24,7 +24,23 @@ SNP-матрица, Kraken, SNP DB и отчёты используют общи
 ./tb-lite.sh --config examples/batches.yaml --input samples.csv --outdir batch-results
 ```
 
-Пути пользовательских результатов сохраняют прежний контракт `results/`.
+WGS автоматически обрабатывает батчи по 100 образцов; `--batch-size 1` удобен
+для проверки, `--batch-size 1000` увеличивает размер. После подтверждения всех
+задач батча промежуточные данные удаляются, публикации и контрольная точка остаются.
+Финальные отчёты и SNP-база собираются после научных этапов всей когорты.
+SNP-матрица включается только через `--snp-matrix` (или `pipeline.snp_matrix: true`).
+IS6110 публикуется без лишней вложенности: `is6110/<sample>/<files>`.
+
+SRA/BAM по умолчанию не публикуются. Чтобы сохранить их после очистки:
+
+```bash
+./tb-lite.sh --config examples/wgs.yaml --input-mode sra --input runs.txt \
+  --outdir results --batch-size 100 --publish-intermediates sra bam
+```
+
+Можно указать только `sra` или только `bam`. BAM — итоговое выравнивание после
+MarkDuplicates с индексом и BAM-файлы ISMapper. Исходники Nextflow сохранены
+в `legacy/nextflow/`.
 Команды других режимов и границы поддержки: [научный граф](docs/engine/scientific.md),
 [движок](docs/engine/README.md), [готовность и проверки](docs/engine/validation.md).
 Сквозные искусственные проверки не заменяют сравнение биологических результатов.
@@ -36,8 +52,8 @@ SNP-матрица, Kraken, SNP DB и отчёты используют общи
 `./nextflow-legacy.sh main`, для прежних reports/matrix — соответственно
 `./nextflow-legacy.sh reports` и `./nextflow-legacy.sh matrix`.
 Корневой `run_batches.sh` сохраняет старый batch-интерфейс и вызывает legacy.
-Новый WGS не требует ручного разбиения списка: `--batch-size` включает
-последовательные батчи внутри общего графа, с проверяемым `--resume-from`.
+Новый WGS не требует ручного разбиения списка: `--batch-size` задаёт размер
+автоматических батчей внутри общего графа, с проверяемым `--resume-from`.
 
 ## Содержание
 
