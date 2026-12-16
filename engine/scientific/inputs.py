@@ -35,6 +35,12 @@ def configure(config):
     if p['min_align_pct'] > 100:
         raise ConfigError('min_align_pct не может превышать 100')
     positive(p['shard_size'], 'pipeline.shard_size')
+    positive(p['batch_size'], 'pipeline.batch_size', zero=True)
+    positive(p['resume_from'], 'pipeline.resume_from')
+    if p['batch_size'] and (config['workflow'] != 'wgs' or p['batch_tag']):
+        raise ConfigError('batch_size применим к WGS без ручного batch_tag')
+    if p['resume_from'] > 1 and not p['batch_size']:
+        raise ConfigError('resume_from требует сохранённый batch_size > 0')
     if not re.fullmatch(r'[1-9][0-9]*[KMGT]?', str(p['snp_sort_mem'])):
         raise ConfigError('snp_sort_mem: абсолютный размер, например 2G')
     for key in ASSETS:

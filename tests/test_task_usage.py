@@ -28,3 +28,4 @@ class TaskMeasurements(unittest.TestCase):
         self.assertEqual(values['memory_peak_bytes'], 200)
         self.assertEqual(values['read_bytes'], 'NA')
         self.assertEqual(values['complete_attempts'], 0)
+        self.assertEqual(usage_totals([dict(source='docker-cgroup-v2', cpu_s=None)])['measured_attempts'], 0)

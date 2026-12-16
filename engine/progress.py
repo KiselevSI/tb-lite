@@ -60,9 +60,16 @@ def combine(states):
 
 def snapshot(tasks, config, budget, run, phase, started, events, recovery, actual=None):
     groups, records = {}, {}
+    batches = {}
     for task in tasks.values():
+        if task.module.get('batch'):
+            batches.setdefault(task.module['batch'], []).append(task.state)
         group = groups.setdefault(task.module['group'], {'items': {}, 'programs': {}})
-        group['items'].setdefault(task.item['id'], []).append(task.state)
+        # A successful single-end sample is not a rejected sample merely because
+        # ISMapper is inapplicable. Its program/task counters still show the skip.
+        sample_state = ('success' if task.state == 'skipped' and task.module.get('paired_only')
+                        and task.reason == 'ISMapper применяется только к paired-end' else task.state)
+        group['items'].setdefault(task.item['id'], []).append(sample_state)
         program = group['programs'].setdefault(task.module['name'], {'label': task.module['label'], 'states': [], 'start': None, 'end': 0})
         program['states'].append(task.state)
         if task.started:
@@ -70,7 +77,7 @@ def snapshot(tasks, config, budget, run, phase, started, events, recovery, actua
             program['start'] = min(program['start'], start) if program['start'] else start
             program['end'] = max(program['end'], task.finished or time.monotonic())
         if task.module.get('scope', 'item') == 'item':
-            records.setdefault(task.item['id'], []).append(task.state)
+            records.setdefault(task.item['id'], []).append(sample_state)
     rows = []
     for name, group in groups.items():
         states = [combine(s) for s in group['items'].values()]
@@ -81,6 +88,8 @@ def snapshot(tasks, config, budget, run, phase, started, events, recovery, actua
                 profile=config['profile'], machine_profile=config['machine_profile'],
                 resources=vars(budget), actual=actual or {}, benchmark=config['benchmark']['enabled'],
                 resume=recovery is not None, recovery=recovery, groups=rows,
+                batches=dict(total=len(batches), done=sum(all(state in TERMINAL for state in states) for states in batches.values()),
+                             active=next((number for number, states in sorted(batches.items()) if any(state not in TERMINAL for state in states)), None)),
                 records=counts([combine(s) for s in records.values()]), tasks=counts([t.state for t in tasks.values()]),
                 events=list(events)[-5:], benchmark_path=f"benchmark/{run}/benchmark.html" if config['benchmark']['enabled'] else None)
 
@@ -104,6 +113,9 @@ def render(data, width=100, mode='auto', keyboard=False, observer=False, view=No
                f"Штатно пропущено {data['records']['skipped']} · Errors {data['records']['failed']} · Восстановлено {data['records']['restored']}",
                f"Tasks: {completion(data['tasks'])}", '─' * (width - 4)]
     recovery = data.get('recovery')
+    if data.get('batches', {}).get('total'):
+        batch = data['batches']
+        content += [f"Батчи {batch['done']}/{batch['total']} · текущий {batch['active'] or '—'}", '']
     if recovery:
         content += ['Resume', f"  Всего задач {recovery['total']} · Восстановлено {recovery['restored']}",
                     f"  Требуют проверки {recovery['invalid']} · Незавершённые {recovery['unfinished']}", '']

@@ -1,0 +1,9 @@
+# Sequential scientific batches share one DAG, state and final publication manifest.
+workflow: wgs
+profile: docker
+resources:
+  max_cpus: 12
+  max_memory: 24GB
+  max_jobs: 3
+pipeline:
+  batch_size: 500

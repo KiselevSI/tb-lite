@@ -127,6 +127,8 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     host = HostMetrics()
     phase = 'running'
     recovery = dict(total=len(tasks), restored=0, invalid=0, unfinished=0) if resume else None
+    from .scientific import batches
+    batch_groups = batches.prepare(config, tasks, out, resume)
     state.start_run(run_id, config)
     registry_run = None
     if config['workflow'] not in ('demo', 'custom'):
@@ -171,12 +173,14 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                        (join is True or (isinstance(join, list) and k in join))]
             if missing and all(t.state == 'skipped' for t in missing):
                 task.state, task.reason = 'skipped', 'Штатный пропуск обязательного входа'
+            elif missing and task.module.get('batch', config['pipeline']['resume_from']) < config['pipeline']['resume_from']:
+                task.state, task.reason = 'blocked', 'Разрешённый прежний сбой обязательного входа'
             elif not missing:
                 from .scientific.graph import skip_reason
                 reason = skip_reason(task, tasks, config)
                 if reason:
                     task.state, task.reason = 'skipped', reason
-        if task.state == 'skipped':
+        if task.state in ('skipped', 'blocked'):
             event(task, task.reason)
             if recovery:
                 recovery['unfinished'] += 1
@@ -189,10 +193,15 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 recovery['restored'] += 1
                 event(task, 'проверены SHA-256 и зависимости')
                 continue
+            if resume and task.module.get('adapter') and batches.restore_ignored(task, previous, config):
+                recovery['unfinished'] += 1
+                event(task, 'Сохранён подтверждённый сбой с политикой ignore; предыдущий батч не пересчитывается')
+                continue
         if recovery:
             recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
         state.save(task)
     atomic_json(out / '.tb-lite/recovery.json', recovery)
+    batches.validate_resume(batch_groups, config.get('pipeline', {}).get('resume_from', 1))
     last_update = 0
 
     def save_status(display, force=False):
@@ -264,8 +273,13 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         events.append('⚠ Недостаточно места: очередь приостановлена')
                 else:
                     phase = 'running'
+                active_batch = batches.active(batch_groups)
                 for task in tasks.values():
                     if task.state not in ('pending', 'retry'):
+                        continue
+                    if task.module.get('batch') and task.module['batch'] != active_batch:
+                        continue
+                    if task.module.get('batch_final') and active_batch is not None:
                         continue
                     dependencies = [tasks[key] for key in task.needs]
                     if not all(t.state in TERMINAL for t in dependencies):
@@ -366,7 +380,8 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 if task.state in GOOD or task.module['environment'] in used_environments:
                     if task.module['environment'] in environments:
                         env = environments[task.module['environment']]
-                        key = ('docker-image:' if env['profile'] == 'docker' else '') + task.module['environment']
+                        prefix = 'docker-image:' if env['profile'] == 'docker' else ('environment:' if registry_run else '')
+                        key = prefix + task.module['environment']
                         versions[key] = env['version']
                         versions.update(env.get('tools', {}))
             if config['workflow'] in ('demo', 'custom'):

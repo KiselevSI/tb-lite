@@ -16,6 +16,10 @@ REPORT_DEPS = {'samples': [], 'fastp': [], 'general': ['samples'], 'profiler': [
 def build(config):
     p, mode = config['pipeline'], config['workflow']
     items = records(config)
+    membership = {item['id']: index // p['batch_size'] + 1 for index, item in enumerate(items)} if p['batch_size'] else {}
+    batch_numbers = sorted(set(membership.values()))
+    if batch_numbers and p['resume_from'] > len(batch_numbers):
+        raise ConfigError(f'resume_from вне диапазона 1..{len(batch_numbers)}')
     tasks = {}
     code = [str(path.relative_to(ROOT)) for path in sorted((ROOT / 'engine/scientific').iterdir()) if path.is_file()]
     code += ['bin/' + name for name in ('batch_report_tasks.py', 'report_resume.py', 'report_io.py',
@@ -116,6 +120,10 @@ def build(config):
             if inputs:
                 kraken_combined.append(add('combine_bracken', needs=inputs, name=f'combine_db{db}', db=db, join=True))
         add('diagnostics', needs=validations, join=True)
+        for batch in batch_numbers:
+            add('diagnostics', {'id': f'batch_{batch}'},
+                [t for t in validations if membership[t.item['id']] == batch], join=True, batch=batch,
+                pipeline_overrides={'batch_tag': f'batch_{batch}'})
     elif mode in ('annotation', 'matrix'):
         if mode == 'matrix':
             fai = add('reference_fai', assets=('reference',))
@@ -144,16 +152,23 @@ def build(config):
                 add('snp_finalize', needs=rebuilt)
             else:
                 raise ConfigError('Нет полных SNP shards или annotated VCF для восстановления SNP DB')
-    if (mode == 'wgs' and not p['skip_snp_matrix']) or mode == 'matrix':
+    if (mode == 'wgs' and not p['skip_snp_matrix'] and not p['batch_size']) or mode == 'matrix':
         merged = add('matrix_merge', needs=[*matrix_inputs, fai], join=[t.key for t in matrix_inputs])
         ann = annotate(merged, {'id': 'cohort'}, matrix=True)
         view = add('matrix_view', needs=[ann])
         table = add('matrix_table', needs=[view])
         add('matrix_clean', needs=[table], assets=('h37rv_feature_table',))
     if mode == 'wgs' and not p['skip_snp_db']:
-        add('shards', needs=annotated, join=True)
+        if batch_numbers:
+            shards = [add('shards', {'id': f'batch_{batch}', 'tag': f'batch_{batch}'},
+                          [t for t in annotated if membership[t.item['id']] == batch], join=True, batch=batch)
+                      for batch in batch_numbers]
+            if not config['reports']['skip']:
+                add('snp_finalize', needs=shards, join=True)
+        else:
+            add('shards', needs=annotated, join=True)
     if mode in ('wgs', 'reports') and not config['reports']['skip']:
-        if not p['skip_multiqc']:
+        if not p['skip_multiqc'] and not p['batch_size']:
             add('multiqc', needs=metrics, join=True, assets=('multiqc_config',))
         if not p['skip_final_reports']:
             report_tasks = {}
@@ -166,6 +181,12 @@ def build(config):
                 upstream = metrics + kraken_combined if mode == 'wgs' else metrics
                 report_tasks[name] = add('report', needs=[*upstream, *deps], name='report_' + name,
                     join=[t.key for t in upstream], report_key=name, assets=('gbk', 'spoldb4'))
+    if batch_numbers:
+        for task in tasks.values():
+            if task.module['scope'] == 'item' and task.item['id'] in membership:
+                task.module['batch'] = membership[task.item['id']]
+            elif not task.module.get('batch') and task.module['adapter'] not in ('reference_index', 'reference_fai', 'sra_settings'):
+                task.module['batch_final'] = True
     unknown = set(p['resources']) - set(PROGRAMS) - {t.module['name'] for t in tasks.values()}
     if unknown:
         raise ConfigError(f'Неизвестные ресурсные overrides: {sorted(unknown)}')
@@ -191,7 +212,7 @@ def skip_reason(task, tasks, config):
         from .commands import matrix_vcfs
         if len(matrix_vcfs(task, tasks)) < 2:
             return 'SNP-матрица: нужно >=2 образцов с <5000 вариантами'
-    if task.module['adapter'] in ('shards', 'combine_bracken') and not task.item.get('vcfs'):
+    if task.module['adapter'] in ('shards', 'combine_bracken', 'snp_finalize') and not task.item.get('vcfs'):
         if not any(tasks[k].state in GOOD for k in task.needs):
             return 'Нет прошедших образцов'
     if task.module['adapter'] == 'report':

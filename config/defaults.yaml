@@ -51,6 +51,8 @@ pipeline:
   kraken2_db_2: null
   kraken2_db_label_2: null
   batch_tag: null
+  batch_size: 0
+  resume_from: 1
   shard_size: 500
   snp_sort_mem: 2G
   resources: {}

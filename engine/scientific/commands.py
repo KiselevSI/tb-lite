@@ -169,6 +169,8 @@ class Script:
 
 
 def prepare(task, config, tasks, environment):
+    if task.module.get('pipeline_overrides'):
+        config = dict(config, pipeline=dict(config['pipeline'], **task.module['pipeline_overrides']))
     for name in ('products', 'public', 'metadata'):
         (task.work / name).mkdir(exist_ok=True)
     op, p, sample = task.module['adapter'], config['pipeline'], task.item['id']

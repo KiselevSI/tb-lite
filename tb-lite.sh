@@ -16,7 +16,7 @@ while (($#)); do
             engine=1; args+=("$1"); shift ;;
         --config=*|--input=*|--machine-profile=*|--max-cpus=*|--max-memory=*|--max-jobs=*)
             engine=1; args+=("$1"); shift ;;
-        --samples|--samples=*|--sra-ids|--sra-ids=*|--sra_ids|--sra_ids=*|--vcf-*|--vcf_*|--input-mode=*|--input_mode|--input_mode=*)
+        --samples|--samples=*|--sra-ids|--sra-ids=*|--sra_ids|--sra_ids=*|--vcf-*|--vcf_*|--input-mode=*|--input_mode|--input_mode=*|--batch-size|--batch-size=*|--resume-from|--resume-from=*)
             engine=1; args+=("$1"); shift ;;
         --status) status=1; legacy=1; args+=("$1"); shift ;;
         --check|--dry-run|--input-dir) legacy=1; args+=("$1"); shift ;;

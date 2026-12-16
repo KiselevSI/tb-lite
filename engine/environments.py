@@ -69,13 +69,16 @@ def inspect(config, specs):
             info['executables'] = {}
             for tool in TOOLS.get(name, ()):
                 executable = shutil.which(tool, path=path)
+                if tool == 'SnpSift' and not executable:
+                    executable = shutil.which('snpSift', path=path)
                 if not executable:
                     raise ValueError(f'{name}: необходимая программа не найдена: {tool}')
                 info['executables'][tool] = dict(path=executable, sha256=digest(Path(executable).resolve()))
             if name in VERSIONS:
                 program, command_text = VERSIONS[name]
                 info['tool_versions'] = {program: probe(['bash', '-c', '( ' + command_text + ' ) || true'], environment)}
-            for program, command_text in ({'SnpSift': 'SnpSift -version 2>&1'} if name == 'ann_table' else
+            import shlex
+            for program, command_text in ({'SnpSift': shlex.quote(info['executables']['SnpSift']['path']) + ' -version 2>&1'} if name == 'ann_table' else
                                            {'picard': 'picard MarkDuplicates --version 2>&1'} if name == 'picard' else {}).items():
                 info.setdefault('tool_versions', {})[program] = probe(['bash', '-c', '( ' + command_text + ' ) || true'], environment)
             # Java launchers can remain unchanged while their JAR is replaced.

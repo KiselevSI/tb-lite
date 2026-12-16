@@ -2,6 +2,7 @@
 """Deterministic external-tool fixtures. Never used by production engine code."""
 import gzip
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -75,6 +76,8 @@ elif name == 'pigz':
 elif name == 'sleep':
     pass  # The real retry delays are not needed in a deterministic failure fixture.
 elif name == 'fastp':
+    if os.environ.get('FAKE_FAIL_SAMPLE') == sample(option('--out1')):
+        sys.exit(23)
     for inp, out in (('--in1', '--out1'), ('--in2', '--out2')):
         if option(inp):
             shutil.copyfile(option(inp), option(out))

@@ -32,6 +32,8 @@ def parser():
     legacy_input.add_argument('--vcf-list', '--vcf_list')
     legacy_input.add_argument('--vcf-input', '--vcf_input')
     p.add_argument('--vcf-annotation-only', '--vcf_annotation_only', action='store_true')
+    p.add_argument('--batch-size', type=int)
+    p.add_argument('--resume-from', type=int)
     for flag in ('reference', 'rd-db', 'is6110', 'spoldb4', 'chr-name', 'levels', 'multiqc-config',
                  'snpeff-db', 'snpeff-data-dir', 'gbk', 'h37rv-feature-table', 'kraken2-db',
                  'kraken2-db-label', 'kraken2-db-2', 'kraken2-db-label-2', 'batch-tag'):
@@ -92,12 +94,16 @@ def configuration(args):
                      'levels', 'multiqc_config', 'snpeff_db', 'snpeff_data_dir', 'gbk', 'h37rv_feature_table',
                      'kraken2_db', 'kraken2_db_label', 'kraken2_db_2', 'kraken2_db_label_2', 'batch_tag',
                      'min_align_pct', 'min_median', 'skip_qc', 'skip_kraken', 'skip_multiqc',
-                     'skip_final_reports', 'skip_snp_matrix', 'skip_snp_db')
+                     'skip_final_reports', 'skip_snp_matrix', 'skip_snp_db', 'batch_size', 'resume_from')
     for key in pipeline_keys:
         if getattr(args, key) is not None:
             overrides.setdefault('pipeline', {})[key] = getattr(args, key)
     if args.input and not args.config and not args.resume and not args.workflow:
         overrides['workflow'] = 'wgs'
+    if args.resume_from is not None and not args.resume:
+        raise ConfigError('--resume-from требует --resume и сохранённый план батчей')
+    if not args.status:
+        overrides.setdefault('pipeline', {})['resume_from'] = args.resume_from if args.resume_from is not None else 1
     for key, (section, option) in mapping.items():
         value = getattr(args, key)
         if value is not None:

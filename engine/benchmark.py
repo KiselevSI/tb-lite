@@ -21,7 +21,8 @@ from report_observer import Benchmark as ReportBenchmark, _tree_usage, _usage, _
 
 def usage_totals(records):
     """Sum measured attempts only; NA remains distinct from a measured zero."""
-    result = dict(measured_attempts=len(records), complete_attempts=sum(bool(r.get('complete')) for r in records))
+    result = dict(measured_attempts=sum(any(r.get(field) is not None for field in ('cpu_s', 'memory_peak_bytes', 'read_bytes', 'write_bytes')) for r in records),
+                  complete_attempts=sum(bool(r.get('complete')) for r in records))
     for field in ('cpu_s', 'memory_peak_bytes', 'read_bytes', 'write_bytes'):
         values = [r[field] for r in records if r.get(field) is not None]
         result[field] = (max(values) if field == 'memory_peak_bytes' else sum(values)) if values else 'NA'
@@ -126,7 +127,8 @@ class Benchmark(ReportBenchmark):
                 usage_by_group[group][tasks[key].module[group]].append(value)
         metrics = ('cpu_s', 'memory_peak_bytes', 'read_bytes', 'write_bytes', 'samples', 'source', 'complete', 'unavailable_reason')
         for attempt in attempts:
-            attempt.update({field: usage.get((attempt['key'], attempt['attempt']), {}).get(field, 'NA') for field in metrics})
+            measured = usage.get((attempt['key'], attempt['attempt']), {})
+            attempt.update({field: measured[field] if measured.get(field) is not None else 'NA' for field in metrics})
         _write_tsv(self.path / 'timeline.tsv', ('run', 'key', 'attempt', 'started', 'ended', 'status', 'exit_code', 'queue_s', 'cpus', 'memory', *metrics), attempts)
         for group, filename in (('group', 'stages.tsv'), ('name', 'programs.tsv')):
             rows = defaultdict(lambda: dict(tasks=0, success=0, failed=0, skipped=0, blocked=0, restored=0, attempts=0, task_wall_sum_s=0, queue_s=0))
