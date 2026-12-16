@@ -12,8 +12,10 @@ IS6110, SNP-матрицы и таблиц для TB Platform. Референс 
 
 Научный граф перенесён в `engine/scientific/`: WGS FASTQ/SRA, аннотация VCF,
 SNP-матрица, Kraken, SNP DB и отчёты используют общий Python-планировщик.
-Подготовленный Python с PyYAML/Rich управляет уже установленными инструментами
-или готовыми Docker/Conda-средами. Автоматических установок и загрузок образов нет.
+Подготовленный Python с PyYAML/Rich управляет инструментами. При `--profile conda`
+движок сам создаёт необходимые окружения из `environments/conda/*/environment.yaml`
+и использует их повторно. Нужна установленная Conda. Docker пока использует
+подготовленные образы; скрипт сборки локальных образов сохранён.
 
 ```bash
 ./tb-lite.sh --config examples/wgs.yaml --input samples.csv --outdir results --dry-run
@@ -44,6 +46,20 @@ MarkDuplicates с индексом и BAM-файлы ISMapper. Исходник�
 Команды других режимов и границы поддержки: [научный граф](docs/engine/scientific.md),
 [движок](docs/engine/README.md), [готовность и проверки](docs/engine/validation.md).
 Сквозные искусственные проверки не заменяют сравнение биологических результатов.
+
+Первый SRA-запуск с автоматической подготовкой Conda:
+
+```bash
+./tb-lite.sh --workflow wgs --profile conda --input-mode sra --input sra_ids.txt \
+  --outdir results_conda_auto --batch-size 1 --max-cpus 12 --max-memory 24GB --max-jobs 4
+```
+
+По умолчанию окружения и закреплённая база TB-Profiler находятся в
+`~/.cache/tb-lite/conda`. Для кэша внутри результатов добавьте `--conda-cache run`;
+для другого общего каталога — `--conda-cache-dir /path/to/cache`.
+`--prepare-environments` выполняет только подготовку, без анализа образцов.
+TB-Profiler использует tbdb `13b6ed45`, как в сравнённом старом запуске.
+Подробности, требования и журналы: [окружения](environments/README.md).
 
 ## Сохранённый пайплайн Nextflow
 

@@ -17,3 +17,4 @@ pipeline:
   skip_snp_matrix: false
   skip_snp_db: false
 # Supply input/outdir on the CLI. Images and assets must already be prepared.
+# --profile conda creates environments automatically; see environments/README.md.

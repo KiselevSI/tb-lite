@@ -10,8 +10,10 @@
 
 Подготовленный Python 3.12+ с PyYAML/Rich; проверенные версии зафиксированы
 в `engine/requirements.txt`. Окружения научных инструментов и отчётов отдельные.
-Bash выбирает `python3`, либо явный `TB_LITE_ENGINE_PYTHON`. Ничего не устанавливается,
-образы не скачиваются, среды не создаются автоматически.
+Bash выбирает `python3`, либо явный `TB_LITE_ENGINE_PYTHON`. При `--profile conda`
+среды инструментов создаются автоматически; Python самого движка и Conda
+должны быть установлены. Docker-образы готовятся отдельно.
+Рецепты и инструкции — в [environments/README.md](../../environments/README.md).
 
 ```bash
 ./tb-lite.sh --config examples/demo.yaml --input examples/items.csv --outdir ./demo-results --dry-run
@@ -44,6 +46,10 @@ Bash выбирает `python3`, либо явный `TB_LITE_ENGINE_PYTHON`. Н
 `stage_file` в пользовательском YAML относителен самому YAML.
 
 - `--profile local|conda|docker` выбирает программную среду.
+- `--conda-cache shared|run`: общий `~/.cache/tb-lite/conda` по умолчанию или
+  `<outdir>/.tb-lite/conda`. `--conda-cache-dir` задаёт каталог с высшим приоритетом.
+- `--prepare-environments` создаёт нужные среды и tbdb, не запуская научные задачи.
+  `--check`, `--dry-run`, `--print-config` ничего не устанавливают.
 - `--machine-profile local|cluster` выбирает начальный бюджет машины; cluster
   не означает удалённый executor, SLURM, Kubernetes или проверенную NFS.
 - `--print-config` только валидирует и показывает итоговый YAML.
@@ -99,8 +105,12 @@ temporary и disabled оставляют требуемый рабочий вы�
 Заявка больше полного бюджета отклоняется до запуска. Local/Conda — резерв,
 не жёсткий лимит ОС; переменные OMP/OpenBLAS задают рекомендованное число потоков.
 Docker получает `--cpus`, `--memory`, `--memory-swap`, `--network=none`, `--pull=never`.
-Подготовленная Conda-среда выбирается по prefix, её bin добавляется в PATH.
-Примеры `examples/conda.yaml` и `examples/docker.yaml` требуют настройки путей/образа.
+Conda-среда создаётся по `environment_file`; относительный путь в пользовательском
+YAML считается от этого YAML. Явный `conda_prefix` сохраняет прежний режим
+готового окружения и имеет приоритет над рецептом. Его `bin` добавляется в PATH;
+чужие PYTHONPATH/PYTHONHOME и user-site отключаются для инструментов.
+`examples/conda.yaml` использует автоматическую подготовку, `examples/docker.yaml`
+требует подготовленного образа. Кэш окружений сохраняется после очистки батчей.
 
 Супервизор удерживает блокировки до завершения группы дочерних процессов.
 На Linux смерть движка вызывает остановку группы. Docker-контейнер имеет
