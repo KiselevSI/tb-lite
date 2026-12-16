@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from rich.cells import cell_len
 from rich.console import Console
 from engine.config import load_config
-from engine.progress import Display, counts, render, render_panel
+from engine.progress import Display, TerminalInput, counts, keyboard, render, render_panel
 
 
 def example():
@@ -115,6 +115,53 @@ class ProgressLayoutTests(unittest.TestCase):
             self.assertNotIn('\x1b[', output.getvalue())
             data['phase'] = 'running'
 
+    def test_observer_final_state_visible_while_browsing_history(self):
+        data, output = example(), io.StringIO()
+        data['phase'] = 'success'
+        with patch('engine.progress.Console', return_value=Console(file=output, width=120)), Display(load_config(), observer=True) as display:
+            display.history = True
+            display.update(data)
+        self.assertIn('TB-Lite', output.getvalue())
+        self.assertIn('success', output.getvalue())
+
+
+class TerminalInputTests(unittest.TestCase):
+    def test_burst_is_drained_without_changing_shared_stdin_flags(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        original = termios.tcgetattr(slave)
+        with os.fdopen(os.dup(slave)) as stdin, patch('sys.stdin', stdin):
+            with keyboard(True) as reader:
+                os.write(master, b'deb')
+                self.assertEqual(reader.read(), ['d', 'e', 'b'])
+                self.assertEqual(reader.read(), [])
+                self.assertTrue(os.get_blocking(stdin.fileno()))
+        self.assertEqual(termios.tcgetattr(slave), original)
+
+    def test_fragmented_arrows_and_wheel_reports(self):
+        reader = TerminalInput(-1)
+        self.assertEqual(reader.feed(b'\x1b['), [])
+        self.assertEqual(reader.feed(b'Ad\x1b[B\x1b[6~'), ['p', 'd', 'n', 'n'])
+        self.assertEqual(reader.feed(b'\x1b[<64;10;20M\x1b[<65;10;20M'), ['p', 'n'])
+        self.assertEqual(reader.feed(b'\x1b[<0;10;20Me'), ['e'])
+
+    def test_extended_keyboard_ignores_releases_and_ctrl_shortcuts(self):
+        reader = TerminalInput(-1)
+        self.assertEqual(reader.feed(b'\x1b[100;1:1u\x1b[100;1:3u\x1b[101;1u\x1b[98;5u'), ['d', 'e'])
+
+    def test_paste_and_terminal_responses_are_not_shortcuts(self):
+        reader = TerminalInput(-1)
+        self.assertEqual(reader.feed(b'\x1b[200~qdeb\x1b[201~s'), ['s'])
+        self.assertEqual(reader.feed(b'\x1b]title qdeb\x07e'), ['e'])
+        self.assertEqual(reader.feed(b'\x1b]title qdeb\x1b\\b'), ['b'])
+
+    def test_fragmented_utf8_and_uppercase(self):
+        reader = TerminalInput(-1)
+        value = 'вуи'.encode()
+        self.assertEqual(reader.feed(value[:1]), [])
+        self.assertEqual(reader.feed(value[1:] + b'DEB'), ['d', 'e', 'b', 'd', 'e', 'b'])
+
 
 class ProgressPtyTests(unittest.TestCase):
     def exercise(self, ending='normal', no_color=False):
@@ -135,7 +182,7 @@ config = load_config()
 data = example()
 try:
     with Display(config, observer=ENDING == 'observer') as display:
-        for i in range(4):
+        for i in range(ROUNDS):
             if i:
                 os.read(CONTROL, 1)
             data['events'] = [f'FRAME-{i}']
@@ -146,12 +193,12 @@ try:
                 break
 except KeyboardInterrupt:
     print('INTERRUPTED')
-if ENDING == 'normal':
+if ENDING in ('normal', 'history', 'burst'):
     data['phase'] = 'success'
     with Display(config) as display:
         display.update(data, final=True)
 print('RESTORED')
-'''.replace('ENDING', repr(ending)).replace('CONTROL', str(command_r))
+'''.replace('ENDING', repr(ending)).replace('CONTROL', str(command_r)).replace('ROUNDS', '6' if ending == 'history' else '4')
         env = dict(os.environ, TERM='xterm-256color',
                    PYTHONPATH=os.pathsep.join((str(ROOT), str(ROOT / 'tests'), os.environ.get('PYTHONPATH', ''))))
         env.pop('NO_COLOR', None)
@@ -171,15 +218,26 @@ print('RESTORED')
                     output.extend(os.read(master, 65536))
 
         until(b'FRAME-0')
-        os.write(master, b'd')
+        os.write(master, b'deb' if ending == 'burst' else b'd')
         os.write(command_w, b'1')
         until(b'FRAME-1')
+        if ending == 'burst':
+            self.assertIn('BENCHMARK'.encode(), output)
+            self.assertIn(b'program_0_', output)
         # Resize while a frame taller than the viewport is selected.
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 16, 64, 0, 0))
-        os.write(master, b'n')
+        os.write(master, b'\x1b[B' if ending == 'burst' else b'n')
         os.write(command_w, b'1')
         until(b'FRAME-2')
-        if ending in ('hidden', 'observer'):
+        if ending == 'history':
+            os.write(master, b's')
+            os.write(command_w, b'1')
+            until('История терминала'.encode())
+            os.write(master, b's')
+            os.write(command_w, b'1')
+            until(b'FRAME-4')
+            os.write(master, b'e')
+        elif ending in ('hidden', 'observer'):
             os.write(master, b'q')
         else:
             os.write(master, b'p')
@@ -188,12 +246,12 @@ print('RESTORED')
         self.assertEqual(process.wait(timeout=5), 0)
         self.assertEqual(termios.tcgetattr(slave), original)
         text = output.decode()
-        self.assertEqual(text.count('\x1b[?1049h'), 1)
-        self.assertEqual(text.count('\x1b[?1049l'), 1)
+        self.assertEqual(text.count('\x1b[?1049h'), 2 if ending == 'history' else 1)
+        self.assertEqual(text.count('\x1b[?1049l'), 2 if ending == 'history' else 1)
         self.assertIn('\x1b[?25h', text)
         main_screen = re.sub(r'\x1b\[\?1049h.*?\x1b\[\?1049l', '', text, flags=re.S)
-        self.assertEqual(main_screen.count('TB-Lite'), int(ending == 'normal'))
-        if ending == 'normal':
+        self.assertEqual(main_screen.count('TB-Lite'), int(ending in ('normal', 'history', 'burst')))
+        if ending in ('normal', 'history', 'burst'):
             self.assertIn('Этап 7', main_screen)  # Final summary must not leave inaccessible pages.
         self.assertIn('Страница 2/', text)
         if no_color:
@@ -214,3 +272,9 @@ print('RESTORED')
 
     def test_exception_restores_terminal(self):
         self.exercise('exception')
+
+    def test_burst_keys_and_kitty_wheel_arrow(self):
+        self.exercise('burst')
+
+    def test_history_and_return_to_panel(self):
+        self.exercise('history')

@@ -1,9 +1,10 @@
 """Generic two-level progress, bounded snapshots and passive read-only observation."""
 from __future__ import annotations
 
+import codecs
 import json
 import os
-import select
+import re
 import shutil
 import sys
 import termios
@@ -197,13 +198,16 @@ def render_panel(data, width=100, mode='auto', keyboard=False, observer=False, v
                             if f' {state}' in event), 'dim')
         footer.append(fitted(event, inner, event_style))
     if view == 'errors':
-        footer += [fitted('Ошибки: logs/errors.tsv · logs/error.log · logs/tasks/', inner, 'red')]
+        footer += [fitted(f"ОШИБКИ · задач с ошибкой: {data['tasks']['failed']} · [E] закрыть", inner, 'bold red'),
+                   fitted('logs/errors.tsv · logs/error.log · logs/tasks/', inner, 'red')]
     if view == 'benchmark':
-        footer += [fitted(f"Benchmark: {data['benchmark_path']}" if data['benchmark'] else 'Benchmark выключен', inner, 'cyan')]
+        footer += [fitted('BENCHMARK · сбор включён · [B] закрыть' if data['benchmark'] else 'BENCHMARK выключен', inner, 'bold cyan'),
+                   fitted(str(data['benchmark_path'] or ''), inner, 'cyan')]
     if keyboard:
-        keys = ('[D] Детали  [N/P] Страницы  [E] Ошибки' + ('  [B] Benchmark' if data['benchmark'] else '')
-                if width >= 75 else 'D детали · N/P стр. · E логи' + (' · B бенч' if data['benchmark'] else ''))
+        keys = ('[D] Детали  [E] Ошибки' + ('  [B] Benchmark' if data['benchmark'] else '') + '  [S] История'
+                if width >= 75 else 'D детали · E логи' + (' · B бенч' if data['benchmark'] else '') + ' · S история')
         footer += [fitted(keys, inner, 'cyan'),
+                   fitted('N/P · ↑/↓ · колесо: страницы', inner, 'cyan'),
                    fitted('[Q] Закрыть наблюдатель' if observer else '[Q] Скрыть · Ctrl+C остановить', inner, 'dim')]
     if height is not None:
         # Always reserve space for the table and navigation; never send an
@@ -259,17 +263,94 @@ class HostMetrics:
         return values
 
 
+class TerminalInput:
+    """Drain a private nonblocking TTY fd; never mix select with TextIO buffering."""
+    def __init__(self, fd):
+        self.fd = fd
+        self.decoder = codecs.getincrementaldecoder('utf-8')('ignore')
+        self.pending = ''
+        self.pasting = False
+
+    def feed(self, chunk):
+        self.pending += self.decoder.decode(chunk)
+        actions = []
+        while self.pending:
+            if self.pending[0] != '\x1b':
+                key, self.pending = self.pending[0].lower(), self.pending[1:]
+                key = key.translate(str.maketrans('вуитзйы', 'debnpqs'))
+                if not self.pasting and key in 'denpbqs':
+                    actions.append(key)
+                continue
+            if len(self.pending) < 2:
+                break
+            if self.pending.startswith('\x1b['):
+                end = next((i for i in range(2, len(self.pending)) if '@' <= self.pending[i] <= '~'), None)
+                if end is None:
+                    break
+                sequence, self.pending = self.pending[2:end + 1], self.pending[end + 1:]
+                if sequence in ('200~', '201~'):
+                    self.pasting = sequence == '200~'
+                    continue
+                if self.pasting:
+                    continue
+                # Kitty's alternate-screen wheel sends arrows. Also accept SGR
+                # wheel reports when a terminal is already in mouse mode.
+                if sequence in ('A', 'D', '5~') or re.fullmatch(r'<64;\d+;\d+M', sequence):
+                    actions.append('p')
+                elif sequence in ('B', 'C', '6~') or re.fullmatch(r'<65;\d+;\d+M', sequence):
+                    actions.append('n')
+                elif sequence.endswith('u'):
+                    # CSI-u / Kitty extended keyboard: ignore releases and
+                    # Ctrl/Alt shortcuts; accept ordinary and Shift presses.
+                    match = re.fullmatch(r'(\d+)(?:;([12])(?::([123]))?)?u', sequence)
+                    if match and match[3] != '3' and int(match[1]) <= 0x10ffff:
+                        key = chr(int(match[1])).lower()
+                        if key in 'denpbqs':
+                            actions.append(key)
+                continue
+            if self.pending.startswith('\x1b]'):
+                end = re.search('\x07|\x1b\\\\', self.pending)
+                if end is None:
+                    break
+                self.pending = self.pending[end.end():]
+                continue
+            self.pending = self.pending[2:]  # Unknown escape sequence is not a shortcut.
+        if len(self.pending) > 4096:
+            self.pending = ''
+        return actions
+
+    def read(self):
+        actions = []
+        for _ in range(4):
+            try:
+                chunk = os.read(self.fd, 4096)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            actions.extend(self.feed(chunk))
+        return actions
+
+
 @contextmanager
 def keyboard(enabled):
-    saved = None
-    if enabled and sys.stdin.isatty():
-        saved = termios.tcgetattr(sys.stdin)
-        tty.setcbreak(sys.stdin.fileno())
+    saved, reader = None, None
     try:
-        yield saved is not None
+        if enabled and sys.stdin.isatty():
+            saved = termios.tcgetattr(sys.stdin)
+            # A new open description avoids changing O_NONBLOCK on the stdin
+            # inherited by the scheduler's already running child processes.
+            fd = os.open(os.ttyname(sys.stdin.fileno()), os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+            reader = TerminalInput(fd)
+            tty.setcbreak(sys.stdin.fileno())
+        yield reader
     finally:
-        if saved:
-            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
+        try:
+            if saved:
+                termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
+        finally:
+            if reader:
+                os.close(reader.fd)
 
 
 class Display:
@@ -286,10 +367,12 @@ class Display:
         self.previous = None
         self.last_print = 0
         self.page = 0
+        self.history = False
 
     def __enter__(self):
         self.keys = keyboard(self.interactive)
-        self.key_enabled = self.keys.__enter__()
+        self.reader = self.keys.__enter__()
+        self.key_enabled = self.reader is not None
         return self
 
     def __exit__(self, *exc):
@@ -300,27 +383,36 @@ class Display:
             self.keys.__exit__(*exc)
 
     def update(self, data, final=False):
-        if self.key_enabled and select.select([sys.stdin], [], [], 0)[0]:
-            key = sys.stdin.read(1).lower()
+        for key in self.reader.read() if self.reader else ():
             if key == 'q':
                 if self.observer:
                     return False
-                self.enabled = False
+                self.enabled = not self.enabled
                 if self.live:
                     self.live.stop()
                     self.live = None
+                if not self.enabled:
+                    self.console.print('Панель скрыта. Q — вернуть; расчёт продолжается.')
+            elif key == 's':
+                self.history = not self.history
+                if self.live:
+                    self.live.stop()
+                    self.live = None
+                if self.history:
+                    self.console.print('История терминала: можно прокручивать. S — вернуть панель; расчёт продолжается.')
             elif key == 'd':
                 self.mode = 'compact' if self.mode == 'detailed' else 'detailed'
+                self.view = None
                 self.page = 0
             elif key in ('n', 'p'):
                 self.page += 1 if key == 'n' else -1
             elif key == 'e':
-                self.view = 'errors'
+                self.view = None if self.view == 'errors' else 'errors'
             elif key == 'b' and data['benchmark']:
-                self.view = 'benchmark'
-        if not self.enabled:
-            return True
+                self.view = None if self.view == 'benchmark' else 'benchmark'
         finished = data['phase'] not in ('running', 'paused')
+        if not self.enabled or (self.history and not finished):
+            return True
         static = finished or (self.observer and final)
         if self.interactive and not static and self.live is None:
             self.live = Live(console=self.console, auto_refresh=False, screen=True,
