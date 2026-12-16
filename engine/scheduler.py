@@ -1,0 +1,305 @@
+"""Resource-aware DAG scheduler. One owner writes state; observers only read snapshots."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import sys
+import time
+import uuid
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+
+from . import __version__, executor
+from .benchmark import Benchmark
+from .config import ROOT
+from .logger import Logger
+from .model import GOOD, TERMINAL
+from .progress import Display, HostMetrics, snapshot
+from .resources import Resources
+from .resume import code_signature, fingerprint, restore
+from .state import State
+from .storage import atomic_json, atomic_text, cleanup, digest, output_lock, publish, safe_path, valid_artifacts
+
+
+class TaskFailure(RuntimeError):
+    pass
+
+
+def run(config, tasks, environments, resume=False):
+    config = dict(config, outdir=str(safe_path(config['outdir'])))
+    out = Path(config['outdir'])
+    budget = Resources(**config['resources'])
+    for task in tasks.values():
+        if task.state != 'skipped':
+            budget.validate(task.cpus, task.memory, task.key)
+    code, input_hash = code_signature(), digest(config['input'])
+    run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8]
+    with output_lock(out) as lock_fds:
+        marker = out / '.tb-lite/engine.json'
+        if marker.exists():
+            metadata = json.loads(safe_path(marker).read_text())
+            if metadata != {'version': 1, 'root': str(out)}:
+                raise RuntimeError('Некорректный владелец состояния или перемещён outdir')
+            if not resume:
+                raise RuntimeError('В outdir уже есть запуск. Используйте --resume или другой --outdir')
+            from .environments import recover_containers
+            recover_containers(out)
+        else:
+            if (out / '.tb-lite/state.sqlite').exists():
+                raise RuntimeError('Неизвестный владелец state.sqlite; существующий файл сохранён')
+            for name in ('logs', 'benchmark', '.tb-lite-work', 'configuration.yaml', 'summary.txt', 'versions.txt'):
+                if (out / name).exists() or (out / name).is_symlink():
+                    raise RuntimeError(f'Конфликт служебного пути: {out / name}')
+            for task in tasks.values():
+                for publication in task.module['publish'].values():
+                    if publication['policy'] == 'keep':
+                        target = safe_path(out / publication['path'].format(item=task.item['id']))
+                        if target.exists():
+                            raise RuntimeError(f'Защищён существующий пользовательский файл: {target}')
+            atomic_json(marker, {'version': 1, 'root': str(out)})
+        with_state = State(out / '.tb-lite/state.sqlite')
+        try:
+            return _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, with_state, lock_fds)
+        finally:
+            with_state.close()
+
+
+def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds):
+    run_work = safe_path(out / '.tb-lite-work' / run_id)
+    run_work.mkdir(parents=True)
+    (run_work / '.owned').touch()
+    logs = Logger(out / 'logs', run_id)
+    started = time.monotonic()
+    events = deque(maxlen=5)
+    host = HostMetrics()
+    meter = None
+    phase = 'running'
+    recovery = dict(total=len(tasks), restored=0, invalid=0, unfinished=0) if resume else None
+    state.start_run(run_id, config)
+    for name in ('config.yaml',):
+        atomic_text(out / '.tb-lite' / name, yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+    atomic_text(out / 'configuration.yaml', yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
+    atomic_json(out / '.tb-lite/versions.json', environments)
+    atomic_json(out / '.tb-lite/run.json', dict(id=run_id, pid=os.getpid(), version=__version__, started=time.time(), phase=phase))
+    used_environments = set()
+
+    def event(task, message=''):
+        events.append(f'{datetime.now().strftime("%H:%M:%S")} {task.key} {task.state} {message}')
+        logs.event(task.key, task.state, message)
+        state.event(run_id, task.key, task.state, message)
+        state.save(task)
+
+    for task in tasks.values():
+        task.queued = started
+        previous = state.previous(task.key)
+        if task.state == 'skipped':
+            event(task, task.reason)
+            if recovery:
+                recovery['unfinished'] += 1
+            continue
+        if all(tasks[key].state in GOOD for key in task.needs):
+            task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
+            if resume and restore(task, previous):
+                recovery['restored'] += 1
+                event(task, 'проверены SHA-256 и зависимости')
+                continue
+        if recovery:
+            recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
+        state.save(task)
+    atomic_json(out / '.tb-lite/recovery.json', recovery)
+    signal_handlers = {}
+
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt(f'Сигнал {signum}')
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal_handlers[signum] = signal.signal(signum, interrupted)
+    last_update = 0
+
+    def save_status(display, force=False):
+        nonlocal last_update
+        if not force and time.monotonic() - last_update < config['display']['refresh_interval']:
+            return
+        last_update = time.monotonic()
+        data = snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
+        atomic_json(out / '.tb-lite/status.json', data)
+        display.update(data, final=force)
+
+    try:
+        if config['benchmark']['enabled']:
+            meter = Benchmark(safe_path(out / 'benchmark' / run_id), config['benchmark']['interval'], resume)
+        with Display(config) as display:
+            save_status(display, True)
+            while any(t.state not in TERMINAL for t in tasks.values()):
+                for task in tasks.values():
+                    if task.state != 'running':
+                        continue
+                    code_out = task.process.poll()
+                    if code_out is None:
+                        continue
+                    task.log.close()
+                    task.exit_code = code_out
+                    task.finished = time.monotonic()
+                    budget.release(task.cpus, task.memory)
+                    task.state = 'failed'
+                    supervisor_failure = task.work / '.engine/supervisor-failure.json'
+                    if supervisor_failure.exists():
+                        raise RuntimeError(json.loads(supervisor_failure.read_text())['fatal'])
+                    if task.cleanup_guard and task.cleanup_guard.exists():
+                        raise RuntimeError(f'Не подтверждена очистка контейнера {task.container_name}')
+                    if code_out == 0:
+                        # Output absence is a task failure; I/O/publication errors are engine failures.
+                        missing = [n for n in task.module['outputs'].values() if not (task.work / n).is_file()]
+                        if missing:
+                            task.reason = f'Отсутствуют обязательные outputs: {missing}'
+                        else:
+                            task.artifacts = publish(task, out, run_id, state)
+                            task.state = 'success'
+                    elif code_out in task.module.get('skip_exit_codes', []):
+                        task.state, task.reason = 'skipped', f'Штатный пропуск: exit {code_out}'
+                    else:
+                        task.reason = f'Программа завершилась с кодом {code_out}'
+                    strategy = task.module['error_strategy']
+                    strategy = config['errors']['strategy'] if strategy == 'inherit' else strategy
+                    retries = task.module.get('max_retries', config['errors']['max_retries'])
+                    state.attempt_end(run_id, task)
+                    logs.tsv('timings.tsv', ('run', 'task', 'attempt', 'status', 'seconds', 'exit_code'),
+                             (run_id, task.key, task.attempt, task.state, task.finished - task.started, code_out))
+                    if task.state == 'failed':
+                        logs.error(task, strategy, retries + 1 if strategy.startswith('retry') else 1)
+                        event(task, task.reason)
+                        if strategy.startswith('retry') and task.attempt <= retries:
+                            task.state = 'retry'
+                            task.queued = time.monotonic()
+                            event(task, f'повтор {task.attempt + 1}/{retries + 1}')
+                        elif strategy in ('terminate', 'retry', 'retry_terminate'):
+                            raise TaskFailure(f'{task.key}: {task.reason}; попытки исчерпаны')
+                    else:
+                        event(task, task.reason)
+                free = shutil.disk_usage(out).free
+                if free < config['storage']['min_free_disk']:
+                    if phase != 'paused':
+                        phase = 'paused'
+                        logs.warning('Недостаточно места: новые задачи приостановлены; Ctrl+C сохраняет состояние')
+                        events.append('⚠ Недостаточно места: очередь приостановлена')
+                else:
+                    phase = 'running'
+                for task in tasks.values():
+                    if task.state not in ('pending', 'retry'):
+                        continue
+                    dependencies = [tasks[key] for key in task.needs]
+                    if not all(t.state in TERMINAL for t in dependencies):
+                        continue
+                    blocked = [t.key for t in dependencies if t.state not in GOOD]
+                    if blocked:
+                        task.state, task.reason = 'blocked', 'Нет обязательных входов: ' + ', '.join(blocked)
+                        event(task, task.reason)
+                        continue
+                    if phase == 'paused' or not budget.fits(task.cpus, task.memory):
+                        continue
+                    task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
+                    task.attempt += 1
+                    task.started, task.finished = time.monotonic(), None
+                    task.first_started = task.first_started or task.started
+                    task.state = 'running'
+                    budget.reserve(task.cpus, task.memory)
+                    try:
+                        executor.start(task, config, tasks, environments[task.module['environment']], run_work, logs.tasks, lock_fds)
+                    except BaseException:
+                        budget.release(task.cpus, task.memory)
+                        task.state = 'failed'
+                        raise
+                    used_environments.add(task.module['environment'])
+                    state.attempt_start(run_id, task)
+                    event(task)
+                if meter:
+                    meter.sample(tasks)
+                save_status(display)
+                if any(t.state not in TERMINAL for t in tasks.values()):
+                    time.sleep(0.03)
+            phase = 'failed' if any(t.state == 'failed' for t in tasks.values()) else 'success'
+            # Required outputs are checked independently of whether reports succeeded.
+            for task in tasks.values():
+                if task.state in GOOD and not valid_artifacts(task.artifacts):
+                    raise RuntimeError(f'Нарушена целостность обязательных результатов {task.key}')
+            # Keep the observer active until all required final files are durable.
+            final_phase = phase
+            phase = 'running'
+            events.append('Финализация служебных файлов и публикаций')
+            save_status(display, True)
+            phase = final_phase
+    except BaseException as exc:
+        phase = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed'
+        stopped = []
+        cleanup_errors = []
+        # Stop every worker before touching potentially broken/full log storage.
+        for task in tasks.values():
+            if task.state == 'running':
+                try:
+                    executor.stop(task)
+                except BaseException as stop_error:
+                    cleanup_errors.append(str(stop_error))
+                finally:
+                    budget.release(task.cpus, task.memory)
+                    task.state, task.reason, task.finished = 'cancelled', str(exc), time.monotonic()
+                    stopped.append(task)
+        for task in stopped:
+            try:
+                state.attempt_end(run_id, task)
+                event(task, task.reason)
+            except BaseException as write_error:
+                cleanup_errors.append(str(write_error))
+        try:
+            logs.warning(f'{type(exc).__name__}: {exc}')
+            if not isinstance(exc, (KeyboardInterrupt, TaskFailure)):
+                logs.engine_error(f'{type(exc).__name__}: {exc}')
+            atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out)))
+        except BaseException as write_error:
+            cleanup_errors.append(str(write_error))
+        for message in cleanup_errors:
+            print(f'Ошибка сохранения/остановки: {message}', file=sys.stderr)
+        if not isinstance(exc, (KeyboardInterrupt, TaskFailure)):
+            raise
+        print(str(exc) or 'Запуск прерван; используйте --resume', file=sys.stderr)
+    finally:
+        for signum, previous in signal_handlers.items():
+            signal.signal(signum, previous)
+        try:
+            if meter:
+                meter.finish_engine(tasks, state, run_id, phase)
+            versions = {'tb-lite-engine': __version__}
+            for task in tasks.values():
+                if task.state in GOOD or task.module['environment'] in used_environments:
+                    if task.module['environment'] in environments:
+                        env = environments[task.module['environment']]
+                        key = ('docker-image:' if env['profile'] == 'docker' else '') + task.module['environment']
+                        versions[key] = env['version']
+                        versions.update(env.get('tools', {}))
+            atomic_text(out / 'versions.txt', 'program\tversion\n' + ''.join(f'{k}\t{v}\n' for k, v in sorted(versions.items())))
+            publications = {str(Path(a['path']).relative_to(out)): dict(task=t.key, sha256=a['sha256'])
+                            for t in tasks.values() if t.state in GOOD for a in t.artifacts.values() if a['published']}
+            atomic_json(out / '.tb-lite/publications.json', dict(version=1, run=run_id, files=publications))
+            atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\ntasks={len(tasks)}\n' +
+                        ''.join(f'{s}={sum(t.state == s for t in tasks.values())}\n' for s in sorted(TERMINAL)))
+            if phase == 'success' and not config['storage']['keep_temp']:
+                cleanup(run_work)
+            pending_cleanup = safe_path(out / '.tb-lite/cleanup')
+            if phase == 'success' and pending_cleanup.exists() and any(pending_cleanup.iterdir()):
+                raise RuntimeError('Не подтверждена очистка контейнеров; состояние сохранено для --resume')
+        except BaseException as exc:
+            phase = 'failed'
+            logs.engine_error(f'Ошибка финализации: {exc}')
+            raise
+        finally:
+            state.finish_run(run_id, phase)
+            atomic_json(out / '.tb-lite/run.json', dict(id=run_id, pid=os.getpid(), version=__version__, phase=phase))
+            data = snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
+            atomic_json(out / '.tb-lite/status.json', data)
+            with Display(config) as final_display:
+                final_display.update(data, final=True)
+    return 0 if phase == 'success' else (130 if phase == 'interrupted' else 1)

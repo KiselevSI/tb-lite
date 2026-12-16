@@ -1,0 +1,117 @@
+"""Independent CLI; the Bash dispatcher preserves the standalone report interface."""
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import yaml
+
+from . import __version__
+from .config import ConfigError, load_config, read_yaml
+from .environments import inspect
+from .model import modules, plan
+from .resources import Resources
+from .storage import safe_path
+
+
+def parser():
+    p = argparse.ArgumentParser(prog='tb-lite.sh', allow_abbrev=False,
+        description='TB-Lite: демонстрационный движок без Nextflow; WGS пока через main.nf.',
+        epilog='Отчёты: ./tb-lite.sh --reports-only --help. --profile задаёт среду; --machine-profile задаёт бюджет машины.')
+    for flag in ('input', 'outdir', 'config'):
+        p.add_argument('--' + flag)
+    p.add_argument('--profile', choices=('local', 'conda', 'docker'))
+    p.add_argument('--machine-profile', choices=('local', 'cluster'))
+    for flag in ('max-cpus', 'max-jobs', 'max-retries'):
+        p.add_argument('--' + flag, type=int)
+    for flag in ('max-memory', 'min-free-disk'):
+        p.add_argument('--' + flag)
+    p.add_argument('--error-strategy', choices=('terminate', 'ignore', 'retry', 'retry_ignore', 'retry_terminate'))
+    p.add_argument('--progress', choices=('auto', 'compact', 'detailed'))
+    p.add_argument('--benchmark-interval', type=float)
+    for flag in ('resume', 'keep-temp', 'no-progress', 'no-color', 'benchmark', 'skip-reports', 'watch'):
+        p.add_argument('--' + flag, action='store_true', default=None)
+    modes = p.add_mutually_exclusive_group()
+    for flag in ('check', 'dry-run', 'print-config', 'status'):
+        modes.add_argument('--' + flag, action='store_true')
+    p.add_argument('--version', action='version', version=f'TB-Lite engine {__version__}')
+    return p
+
+
+def configuration(args):
+    overrides = {}
+    mapping = {'max_cpus': ('resources', 'max_cpus'), 'max_memory': ('resources', 'max_memory'),
+               'max_jobs': ('resources', 'max_jobs'), 'min_free_disk': ('storage', 'min_free_disk'),
+               'keep_temp': ('storage', 'keep_temp'), 'error_strategy': ('errors', 'strategy'),
+               'max_retries': ('errors', 'max_retries'), 'progress': ('display', 'mode'),
+               'no_progress': ('display', 'enabled'), 'no_color': ('display', 'colors'),
+               'benchmark': ('benchmark', 'enabled'), 'benchmark_interval': ('benchmark', 'interval'),
+               'skip_reports': ('reports', 'skip')}
+    for key in ('input', 'outdir', 'profile', 'machine_profile'):
+        if getattr(args, key) is not None:
+            overrides[key] = getattr(args, key)
+    for key, (section, option) in mapping.items():
+        value = getattr(args, key)
+        if value is not None:
+            overrides.setdefault(section, {})[option] = not value if key in ('no_progress', 'no_color') else value
+    saved = None
+    if args.resume or args.status:
+        if not args.outdir:
+            raise ConfigError('--resume/--status требуют --outdir')
+        saved = read_yaml(safe_path(Path(args.outdir) / '.tb-lite/config.yaml'))
+        if args.status and args.no_progress is None:
+            overrides.setdefault('display', {})['enabled'] = True
+    return load_config(args.config, overrides, saved)
+
+
+def main(argv=None):
+    p = parser()
+    args = p.parse_args(argv)
+    if args.watch and not args.status:
+        p.error('--watch используется только с --status')
+    try:
+        config = configuration(args)
+        if args.print_config:
+            print(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), end='')
+            return 0
+        if args.status:
+            from .progress import watch
+            return watch(config['outdir'], config, bool(args.watch))
+        specs = modules(config)
+        if args.check:
+            print(json.dumps(inspect(config, specs), indent=2, ensure_ascii=False))
+            print('Окружения доступны. Задачи не запускались, выходные каталоги не создавались.')
+            return 0
+        tasks = plan(config)
+        budget = Resources(**config['resources'])
+        for task in tasks.values():
+            if task.state != 'skipped':
+                budget.validate(task.cpus, task.memory, task.key)
+        if args.dry_run:
+            print(f"TB-Lite · план: {len(tasks)} задач · profile={config['profile']} · machine={config['machine_profile']}")
+            print(f"Бюджет: {budget.max_cpus} CPU, {budget.max_memory} bytes, jobs={budget.max_jobs or 'без отдельного лимита'}")
+            for spec in specs:
+                count = sum(t.module['name'] == spec['name'] for t in tasks.values())
+                print(f"{spec['group']} / {spec['label']}: {count} · зависимости={spec['dependencies']} · "
+                      f"среда={spec['environment']} · ресурсы={spec['resources']} · enabled={spec['enabled']}")
+                for pub in spec['publish'].values():
+                    print(f"  → {pub['path']} ({pub['policy']})")
+            print('План не запускает команды и не проверяет доступность сред; для этого есть --check.')
+            return 0
+        if not config['outdir']:
+            raise ConfigError('Для запуска нужен --outdir')
+        environments = inspect(config, specs)
+        from .scheduler import run
+        return run(config, tasks, environments, bool(args.resume))
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:
+        print(f'TB-Lite: {exc}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

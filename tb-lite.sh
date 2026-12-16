@@ -1,35 +1,42 @@
 #!/usr/bin/env bash
-# First independent TB-Lite entry point. Production batch runs already call
-# the same report writer automatically.
+# Preserve the report-only CLI while routing explicit engine runs to Python.
 set -euo pipefail
-
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-case "${1:-}" in
-    --reports-only)
-        shift
-        exec bash "$root/run_batch_reports.sh" "$@"
-        ;;
-    --status|--check|--dry-run)
-        exec bash "$root/run_batch_reports.sh" "$@"
-        ;;
-    -h|--help|"")
-        cat <<'HELP'
-TB-Lite · отчёты без Nextflow
-
-  ./tb-lite.sh --check [--profile conda|docker|singularity|local]
-  ./tb-lite.sh --dry-run --input-dir DIR --outdir REPORTS
-  ./tb-lite.sh --reports-only --input-dir DIR --outdir REPORTS [--resume] [--benchmark]
-  ./tb-lite.sh --status --outdir REPORTS [--watch]
-
-Панель      --progress auto|compact|detailed, --no-progress, --no-color
-Бенчмарк    --benchmark [--benchmark-interval СЕК] · HTML и TSV в REPORTS/benchmark/
-
-В обычном запуске run_batches.sh отчёты собираются автоматически.
-Для всех параметров отчётов используйте ./tb-lite.sh --reports-only --help.
-HELP
-        ;;
-    *)
-        echo "Неизвестный режим $1. Доступные режимы перечислены в ./tb-lite.sh --help" >&2
-        exit 2
-        ;;
-esac
+engine=0
+reports=0
+status=0
+legacy=0
+outdir=""
+args=()
+original=("$@")
+while (($#)); do
+    case "$1" in
+        --reports-only) reports=1; shift ;;
+        --config|--input|--machine-profile|--print-config|--version|--max-cpus|--max-memory|--max-jobs|--min-free-disk|--error-strategy|--max-retries|--keep-temp|--skip-reports)
+            engine=1; args+=("$1"); shift ;;
+        --config=*|--input=*|--machine-profile=*|--max-cpus=*|--max-memory=*|--max-jobs=*)
+            engine=1; args+=("$1"); shift ;;
+        --status) status=1; legacy=1; args+=("$1"); shift ;;
+        --check|--dry-run|--input-dir) legacy=1; args+=("$1"); shift ;;
+        --outdir) outdir="${2:?Нужен outdir}"; args+=("$1" "$2"); shift 2 ;;
+        --outdir=*) outdir="${1#*=}"; args+=("$1"); shift ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+if (( reports )); then
+    exec bash "$root/run_batch_reports.sh" "${args[@]}"
+fi
+if (( status )) && [[ -n "$outdir" && -f "$outdir/.tb-lite/engine.json" ]]; then
+    engine=1
+fi
+if (( legacy && ! engine )); then
+    exec bash "$root/run_batch_reports.sh" "${original[@]}"
+fi
+if ((${#args[@]} == 0)); then args=(--help); fi
+export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+engine_python="${TB_LITE_ENGINE_PYTHON:-python3}"
+if ! "$engine_python" -c 'import yaml, rich' >/dev/null 2>&1; then
+    echo "Для движка нужны PyYAML и Rich: $root/engine/requirements.txt. Выберите подготовленный Python через TB_LITE_ENGINE_PYTHON." >&2
+    exit 2
+fi
+exec "$engine_python" -B -m engine.cli "${args[@]}"
