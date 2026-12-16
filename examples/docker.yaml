@@ -1,0 +1,7 @@
+# Edit to a locally present pinned image. --check inspects it; run never pulls.
+profile: docker
+stage_file: ../stages/demo.yaml
+environments:
+  python:
+    image: python:3.12.3-slim
+    executable: python3

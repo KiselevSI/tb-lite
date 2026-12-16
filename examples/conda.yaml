@@ -1,0 +1,6 @@
+# Edit conda_prefix to a prepared environment. No environment creation/downloads.
+profile: conda
+stage_file: ../stages/demo.yaml
+environments:
+  python:
+    conda_prefix: /path/to/prepared/conda/env
