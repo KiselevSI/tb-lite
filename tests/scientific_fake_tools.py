@@ -181,8 +181,8 @@ elif name == 'SpoTyping.py':
     put(output + '.extra.txt', 'preserve this unconsumed output\n')
 elif name == 'mosdepth':
     prefix = args[-2]
-    put(prefix + '.global.dist.txt')
-    put(prefix + '.summary.txt')
+    put(prefix + '.mosdepth.global.dist.txt')
+    put(prefix + '.mosdepth.summary.txt')
     put(prefix + '.per-base.bed.gz', 'NC_000962.3\t0\t1000\t40\n')
     put(prefix + '.per-base.bed.gz.csi')
 elif name == 'tb-profiler':

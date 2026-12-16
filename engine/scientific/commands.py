@@ -397,9 +397,10 @@ def genotype_script(b):
     elif op == 'mosdepth':
         bam, ref = b.bam(), b.reference()
         b.cmd('mosdepth', '--threads', n, '--fasta', ref, s, bam)
-        b.required(s + '.global.dist.txt', s + '.summary.txt')
+        b.required(s + '.mosdepth.global.dist.txt', s + '.mosdepth.summary.txt')
         # All declared optional mosdepth files, never the staged input BAM.
-        patterns = [q(s + suffix) for suffix in ('.global.dist.txt', '.summary.txt', '.region.dist.txt', '.per-base.d4')]
+        patterns = [q(s + suffix) for suffix in ('.mosdepth.global.dist.txt', '.mosdepth.summary.txt',
+                                               '.mosdepth.region.dist.txt', '.per-base.d4')]
         patterns += [q(s + '.' + kind) + '.bed.gz*' for kind in ('per-base', 'regions', 'quantized', 'thresholds')]
         b.collect(' '.join(patterns), f'public/stats/mosdepth/{s}')
     elif op == 'rd':

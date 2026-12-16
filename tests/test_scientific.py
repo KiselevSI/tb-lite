@@ -61,6 +61,41 @@ class ScientificFixture(unittest.TestCase):
 
 
 class ScientificGraphTests(ScientificFixture):
+    def test_mosdepth_publication_with_prepared_programs(self):
+        # Opt-in real-tool regression: a generated 100-base reference and one
+        # aligned read, never a user's BAM/reference or a pipeline invocation.
+        mosdepth, samtools = os.environ.get('TB_LITE_TEST_MOSDEPTH'), os.environ.get('TB_LITE_TEST_SAMTOOLS')
+        if not mosdepth or not samtools:
+            self.skipTest('set TB_LITE_TEST_MOSDEPTH and TB_LITE_TEST_SAMTOOLS for the prepared-program smoke')
+        from engine.scientific.commands import prepare
+        c = self.config()
+        reference = Path(c['pipeline']['reference'])
+        reference.write_text('>synthetic\n' + 'ACGT' * 25 + '\n')
+        sam = self.root / 'one-read.sam'
+        sam.write_text('@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:synthetic\tLN:100\n'
+                       'one\t0\tsynthetic\t1\t60\t20M\t*\t0\t0\t' + 'ACGT' * 5 + '\t' + 'I' * 20 + '\n')
+        alignments = self.root / 'alignments'
+        alignments.mkdir()
+        bam = alignments / 'A.dedup.bam'
+        for argv in ([samtools, 'view', '-b', '-o', str(bam), str(sam)],
+                     [samtools, 'index', str(bam)], [samtools, 'faidx', str(reference)]):
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        tasks = plan(c)
+        for key, path in (('dedup:A', alignments), ('reference_fai:cohort', self.assets)):
+            tasks[key].state = 'success'
+            tasks[key].artifacts = {'data': {'path': str(path)}}
+        task = tasks['mosdepth:A']
+        task.work = self.root / 'mosdepth-task'
+        (task.work / '.engine').mkdir(parents=True)
+        argv = prepare(task, c, tasks, dict(python=sys.executable))
+        environment = dict(os.environ, PATH=str(Path(mosdepth).parent) + ':' + os.environ['PATH'])
+        result = subprocess.run(argv, cwd=task.work, env=environment, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = task.work / 'public/stats/mosdepth/A'
+        self.assertEqual({path.name for path in output.iterdir()}, {
+            'A.mosdepth.global.dist.txt', 'A.mosdepth.summary.txt', 'A.per-base.bed.gz', 'A.per-base.bed.gz.csi'})
+
     def test_single_end_optional_skip_does_not_mark_sample_rejected(self):
         import time
         from engine.progress import snapshot
@@ -456,6 +491,7 @@ sys.exit(main())
                     'spotyping/A/A', 'spotyping/A/A.extra.txt', 'annotate_vcf/A/snpEff_summary.html',
                     'tb-profiler/drug-resist/A/vcf/A.targets.vcf.gz',
                     'stats/mosdepth/A/A.per-base.bed.gz.csi', 'multiqc/multiqc_data/nested/summary.txt',
+                    'stats/mosdepth/A/A.mosdepth.global.dist.txt', 'stats/mosdepth/A/A.mosdepth.summary.txt',
                     'Reports/snp_matrix/ANNOTATION_TABLE.tsv', 'Reports/snp_matrix/FINAL_ANNOTATION_TABLE.tsv',
                     'kraken2/combined/second.all_samples.txt', 'Reports/general/FINAL_TABLE.xlsx')
         for path in required:
