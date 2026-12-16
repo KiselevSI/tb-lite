@@ -21,7 +21,7 @@ class Logger:
         for name in ('pipeline.log', 'error.log', 'errors.tsv', 'warnings.log', 'timings.tsv'):
             safe_path(self.path / name).touch(exist_ok=True)
         self.tasks = safe_path(self.path / 'tasks' / run)
-        self.tasks.mkdir(parents=True)
+        self.tasks.mkdir(parents=True, exist_ok=True)
 
     def event(self, key, status, message=''):
         with (self.path / 'pipeline.log').open('a') as stream:

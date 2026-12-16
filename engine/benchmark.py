@@ -5,6 +5,7 @@ import csv
 import html
 import json
 import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -19,6 +20,34 @@ from report_observer import Benchmark as ReportBenchmark, _tree_usage, _usage, _
 
 
 class Benchmark(ReportBenchmark):
+    def correct_outcome(self, phase):
+        """Correct a completed dashboard if a later state write itself failed."""
+        from .storage import atomic_text
+        summary = self.path / 'summary.tsv'
+        if summary.exists():
+            with summary.open() as stream:
+                rows = list(csv.DictReader(stream, delimiter='\t'))
+            if rows:
+                import io
+                rows[0]['status'] = phase
+                buffer = io.StringIO()
+                writer = csv.DictWriter(buffer, fieldnames=list(rows[0]), delimiter='\t', lineterminator='\n')
+                writer.writeheader()
+                writer.writerows(rows)
+                atomic_text(summary, buffer.getvalue())
+        page = self.path / 'benchmark.html'
+        if page.exists():
+            text = page.read_text()
+            pattern = r'(<script type="application/json" id="data">)(.*?)(</script>)'
+            def replace(match):
+                data = json.loads(match[2])
+                data['summary']['status'] = phase
+                return match[1] + json.dumps(data, ensure_ascii=False).replace('<', '\\u003c') + match[3]
+            text = re.sub(pattern, replace, text, count=1, flags=re.S)
+            row_pattern = r'<tr><td>' + re.escape(self.path.name) + r'</td>.*?</tr>'
+            text = re.sub(row_pattern, lambda match: re.sub(r'<td>[^<]*</td></tr>$', '<td>' + html.escape(phase) + '</td></tr>', match[0]), text, flags=re.S)
+            atomic_text(page, text)
+
     def __init__(self, path, interval, resume):
         path.mkdir(parents=True, exist_ok=False)
         super().__init__(path, interval, resume)

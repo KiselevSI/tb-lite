@@ -58,7 +58,7 @@ class SafetyTests(Fixture):
 
     def test_finalization_failure_never_reports_success(self):
         import engine.scheduler as scheduler
-        c = load_config(self.config, {'input': str(self.input), 'outdir': str(self.out)})
+        c = load_config(self.config, {'input': str(self.input), 'outdir': str(self.out), 'benchmark': {'enabled': True}})
         original = scheduler.atomic_text
         def fail_versions(path, text):
             if Path(path).name == 'versions.txt':
@@ -71,6 +71,43 @@ class SafetyTests(Fixture):
         with closing(sqlite3.connect(self.out / '.tb-lite/state.sqlite')) as db:
             self.assertEqual(db.execute('SELECT status FROM runs').fetchone()[0], 'failed')
         self.assertIn('финализации', (self.out / 'logs/error.log').read_text())
+        self.assertIn('status=failed', (self.out / 'summary.txt').read_text())
+        with next((self.out / 'benchmark').glob('*/summary.tsv')).open() as stream:
+            self.assertEqual(next(csv.DictReader(stream, delimiter='\t'))['status'], 'failed')
+        self.assertIn('"status": "failed"', next((self.out / 'benchmark').glob('*/benchmark.html')).read_text())
+
+    def test_resume_preparation_failure_replaces_previous_success(self):
+        script = self.base / 'declared-code.py'
+        script.write_text('# synthetic code dependency\n')
+        self.specs['modules'][0]['code'].append(str(script))
+        self.write()
+        self.invoke()
+        previous = self.state()['run']
+        script.unlink()
+        self.invoke('--resume', '--benchmark', expected=2)
+        self.assertEqual(self.state()['phase'], 'failed')
+        self.assertNotEqual(self.state()['run'], previous)
+        self.assertIn('status=failed', (self.out / 'summary.txt').read_text())
+        self.assertIn('declared-code.py', (self.out / 'logs/error.log').read_text())
+        with next((self.out / 'benchmark').glob('*/summary.tsv')).open() as stream:
+            self.assertEqual(next(csv.DictReader(stream, delimiter='\t'))['status'], 'failed')
+
+    def test_benchmark_includes_restoration_preparation(self):
+        import engine.scheduler as scheduler
+        c = load_config(self.config, {'input': str(self.input), 'outdir': str(self.out), 'benchmark': {'enabled': True}})
+        original = scheduler.fingerprint
+        waited = False
+        def delayed(*args, **kwargs):
+            nonlocal waited
+            if not waited:
+                waited = True
+                time.sleep(0.3)
+            return original(*args, **kwargs)
+        with patch.object(scheduler, 'fingerprint', side_effect=delayed):
+            self.assertEqual(run(c, plan(c), inspect(c, modules(c))), 0)
+        with next((self.out / 'benchmark').glob('*/tasks.tsv')).open() as stream:
+            first = min(float(row['start_s']) for row in csv.DictReader(stream, delimiter='\t'))
+        self.assertGreaterEqual(first, 0.3)
 
     def test_report_legacy_resume_preview_routing(self):
         source = self.base / 'source'

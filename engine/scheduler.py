@@ -63,21 +63,54 @@ def run(config, tasks, environments, resume=False):
                             raise RuntimeError(f'Защищён существующий пользовательский файл: {target}')
             atomic_json(marker, {'version': 1, 'root': str(out)})
         with_state = State(out / '.tb-lite/state.sqlite')
+        started = time.monotonic()
+        meter = None
         try:
-            return _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, with_state, lock_fds)
+            atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, 'running',
+                        started, ['Подготовка состояния и проверка восстановления'], None, HostMetrics().read(out)))
+            if config['benchmark']['enabled']:
+                meter = Benchmark(safe_path(out / 'benchmark' / run_id), config['benchmark']['interval'], resume)
+            return _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id,
+                            with_state, lock_fds, started, meter)
+        except BaseException as exc:
+            # Also cover setup/restoration failures before any worker was launched.
+            phase = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed'
+            actions = [
+                lambda: with_state.finish_run(run_id, phase),
+                lambda: atomic_json(out / '.tb-lite/run.json', dict(id=run_id, pid=os.getpid(), version=__version__, phase=phase)),
+                lambda: atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\nerror={exc}\n'),
+                lambda: atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, phase,
+                                    started, [f'{type(exc).__name__}: {exc}'], None, HostMetrics().read(out))),
+            ]
+            def log_setup_failure():
+                Logger(out / 'logs', run_id).engine_error(f'{type(exc).__name__}: {exc}')
+            actions.append(log_setup_failure)
+            for action in actions:
+                try:
+                    action()
+                except BaseException as write_error:
+                    print(f'Не удалось сохранить состояние: {write_error}', file=sys.stderr)
+            if meter:
+                try:
+                    if not meter.stream.closed:
+                        meter.finish_engine(tasks, with_state, run_id, phase)
+                    meter.correct_outcome(phase)
+                except BaseException as meter_error:
+                    print(f'Не удалось завершить benchmark: {meter_error}', file=sys.stderr)
+                finally:
+                    meter.stream.close()
+            raise
         finally:
             with_state.close()
 
 
-def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds):
+def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter):
     run_work = safe_path(out / '.tb-lite-work' / run_id)
     run_work.mkdir(parents=True)
     (run_work / '.owned').touch()
     logs = Logger(out / 'logs', run_id)
-    started = time.monotonic()
     events = deque(maxlen=5)
     host = HostMetrics()
-    meter = None
     phase = 'running'
     recovery = dict(total=len(tasks), restored=0, invalid=0, unfinished=0) if resume else None
     state.start_run(run_id, config)
@@ -131,8 +164,6 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
         display.update(data, final=force)
 
     try:
-        if config['benchmark']['enabled']:
-            meter = Benchmark(safe_path(out / 'benchmark' / run_id), config['benchmark']['interval'], resume)
         with Display(config) as display:
             save_status(display, True)
             while any(t.state not in TERMINAL for t in tasks.values()):
@@ -270,8 +301,6 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
         for signum, previous in signal_handlers.items():
             signal.signal(signum, previous)
         try:
-            if meter:
-                meter.finish_engine(tasks, state, run_id, phase)
             versions = {'tb-lite-engine': __version__}
             for task in tasks.values():
                 if task.state in GOOD or task.module['environment'] in used_environments:
@@ -284,18 +313,20 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             publications = {str(Path(a['path']).relative_to(out)): dict(task=t.key, sha256=a['sha256'])
                             for t in tasks.values() if t.state in GOOD for a in t.artifacts.values() if a['published']}
             atomic_json(out / '.tb-lite/publications.json', dict(version=1, run=run_id, files=publications))
-            atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\ntasks={len(tasks)}\n' +
-                        ''.join(f'{s}={sum(t.state == s for t in tasks.values())}\n' for s in sorted(TERMINAL)))
             if phase == 'success' and not config['storage']['keep_temp']:
                 cleanup(run_work)
             pending_cleanup = safe_path(out / '.tb-lite/cleanup')
             if phase == 'success' and pending_cleanup.exists() and any(pending_cleanup.iterdir()):
                 raise RuntimeError('Не подтверждена очистка контейнеров; состояние сохранено для --resume')
+            atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\ntasks={len(tasks)}\n' +
+                        ''.join(f'{s}={sum(t.state == s for t in tasks.values())}\n' for s in sorted(TERMINAL)))
         except BaseException as exc:
             phase = 'failed'
             logs.engine_error(f'Ошибка финализации: {exc}')
             raise
         finally:
+            if meter:
+                meter.finish_engine(tasks, state, run_id, phase)
             state.finish_run(run_id, phase)
             atomic_json(out / '.tb-lite/run.json', dict(id=run_id, pid=os.getpid(), version=__version__, phase=phase))
             data = snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
