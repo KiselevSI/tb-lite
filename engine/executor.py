@@ -85,7 +85,7 @@ def stop(task):
     except ProcessLookupError:
         pass
     try:
-        task.process.wait(timeout=20)
+        task.process.wait(timeout=35)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(task.process.pid, signal.SIGKILL)

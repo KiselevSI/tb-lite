@@ -9,6 +9,22 @@ import time
 from pathlib import Path
 
 
+def remove_container(command):
+    result = subprocess.run(command, capture_output=True, timeout=15)
+    absent = lambda message: b'No such container' in message or b'No such object' in message
+    if result.returncode and not absent(result.stderr) and b'is already in progress' not in result.stderr:
+        raise RuntimeError(result.stderr.decode(errors='replace'))
+    # Docker --rm and explicit rm -f can race. Confirm disappearance before releasing the guard.
+    deadline = time.monotonic() + 10
+    while True:
+        check = subprocess.run([command[0], 'container', 'inspect', command[-1]], capture_output=True, timeout=5)
+        if check.returncode and absent(check.stderr):
+            return
+        if check.returncode or time.monotonic() >= deadline:
+            raise RuntimeError(check.stderr.decode(errors='replace') or 'container removal not confirmed')
+        time.sleep(0.1)
+
+
 def main(path):
     config = json.load(open(path))
     interrupted = False
@@ -44,9 +60,7 @@ def main(path):
         process.wait()
         if config['cleanup']:
             try:
-                result = subprocess.run(config['cleanup'], capture_output=True, timeout=15)
-                if result.returncode and b'No such container' not in result.stderr:
-                    raise RuntimeError(result.stderr.decode(errors='replace'))
+                remove_container(config['cleanup'])
                 Path(config['cleanup_guard']).unlink(missing_ok=True)
             except BaseException as exc:
                 reason = 'Не удалось удалить управляемый контейнер: ' + str(exc)

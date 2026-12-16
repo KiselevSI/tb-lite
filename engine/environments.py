@@ -115,7 +115,6 @@ def recover_containers(out):
         container = json.loads(result.stdout)[0]
         if container.get('Config', {}).get('Labels', {}).get('tb-lite.engine') != 'true' or container.get('Image') != data['image_id']:
             raise RuntimeError(f'Владелец контейнера {name} не подтверждён')
-        result = subprocess.run([docker, 'rm', '-f', name], capture_output=True, text=True, timeout=20)
-        if result.returncode:
-            raise RuntimeError(f'Не подтверждена очистка {name}: {result.stderr}')
+        from .worker import remove_container
+        remove_container([docker, 'rm', '-f', name])
         guard.unlink()

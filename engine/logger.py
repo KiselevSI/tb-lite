@@ -1,5 +1,6 @@
 """Append-only run and task diagnostics; task stdout/stderr stays in its own file."""
 import csv
+import shutil
 from datetime import datetime, timezone
 
 from .storage import safe_path
@@ -38,6 +39,11 @@ class Logger:
                          'Версия: .tb-lite/versions.json\n'
                          f'Код выхода {task.exit_code}\nПопытка {task.attempt}/{maximum}\n'
                          f'Стратегия {strategy}\nСтатус {task.state}\nПричина {task.reason}\nПолный вывод {logfile}\n')
+            if logfile.is_file():
+                stream.write('Сообщение программы\n' + '-' * 54 + '\n')
+                with logfile.open(errors='replace') as diagnostic:
+                    shutil.copyfileobj(diagnostic, stream, length=65536)
+                stream.write('\n' + '-' * 54 + '\n')
         self.tsv('errors.tsv', ('time', 'run', 'task', 'attempt', 'exit_code', 'strategy', 'reason', 'log'),
                  (stamp(), self.run, task.key, task.attempt, task.exit_code, strategy, task.reason, logfile))
 

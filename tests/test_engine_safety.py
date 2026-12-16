@@ -112,8 +112,15 @@ class SafetyTests(Fixture):
             self.fail('grandchild remained running')
         # Worker releases inherited locks only after descendant teardown.
         from engine.storage import output_lock
-        with output_lock(self.out):
-            pass
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with output_lock(self.out):
+                    break
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.03)
 
     def test_publication_manifest_keeps_nonreport_artifacts(self):
         self.invoke('--skip-reports')
@@ -171,8 +178,14 @@ class SafetyTests(Fixture):
         def start(*args, **kwargs):
             original(*args, **kwargs)
             started.append(args[0])
+        calls = 0
+        def broken_log(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                raise OSError('synthetic full disk')
         with patch.object(scheduler.executor, 'start', side_effect=start), \
-             patch.object(scheduler.Logger, 'event', side_effect=[None, OSError('synthetic full disk')]), \
+             patch.object(scheduler.Logger, 'event', side_effect=broken_log), \
              patch.object(scheduler.Logger, 'warning', side_effect=OSError('synthetic full disk')):
             with self.assertRaises(OSError):
                 run(c, plan(c), inspect(c, modules(c)))
@@ -218,6 +231,16 @@ class SafetyTests(Fixture):
         path = next((self.out / 'benchmark').glob('*/tasks.tsv'))
         with path.open() as stream:
             self.assertTrue(all(row['errors'] == '1' for row in csv.DictReader(stream, delimiter='\t')))
+
+    def test_docker_auto_remove_race_requires_confirmed_disappearance(self):
+        from engine.worker import remove_container
+        responses = [subprocess.CompletedProcess([], 1, b'', b'removal is already in progress'),
+                     subprocess.CompletedProcess([], 0, b'[{"State":{}}]', b''),
+                     subprocess.CompletedProcess([], 1, b'', b'No such container')]
+        with patch('engine.worker.subprocess.run', side_effect=responses) as commands, \
+             patch('engine.worker.time.sleep'):
+            remove_container(['docker', 'rm', '-f', 'tb-lite-owned'])
+        self.assertEqual(commands.call_count, 3)
 
 
 if __name__ == '__main__':

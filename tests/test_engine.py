@@ -197,6 +197,7 @@ class SchedulerTests(Fixture):
         self.assertTrue((self.out / 'demo/inspection/A.json').is_file())
         self.assertTrue((self.out / 'demo/transformed/B.json').is_file())
         self.assertIn('кодом 7', (self.out / 'logs/error.log').read_text())
+        self.assertIn('Synthetic failure: A', (self.out / 'logs/error.log').read_text())
         self.verify_budget(4, 2 * 1024**3, 1)
 
     def test_retry_success_and_attempts_do_not_inflate_progress(self):
