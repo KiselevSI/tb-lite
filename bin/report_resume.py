@@ -47,7 +47,7 @@ def checksum(path):
 
 def code_signature():
     root = Path(__file__).resolve().parent
-    scripts = ("batch_reports.py", "batch_report_tasks.py", "report_paths.py", "report_io.py",
+    scripts = ("batch_reports.py", "batch_report_tasks.py", "report_paths.py", "report_io.py", "report_registry.py",
                "report_resume.py", "build_metrics_table.py", "filter_table_by_samples.py",
                "profiler_parser.py", "merge_snp_shards.sh", "write_import_snp_sql.py",
                "build_is6110_tables.py", "build_spoligo_table.py", "concat_tables.py",

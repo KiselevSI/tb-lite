@@ -8,6 +8,7 @@ input_dir=""
 outdir=""
 log_dir=""
 check=0
+preview=0
 scratch=""
 options=()
 while (($#)); do
@@ -17,11 +18,19 @@ while (($#)); do
         --outdir) outdir="${2:?Нужен outdir}"; shift 2 ;;
         --log-dir) log_dir="${2:?Нужен каталог журналов}"; shift 2 ;;
         --report-tmpdir) scratch="${2:?Нужен каталог для временных файлов}"; shift 2 ;;
+        --status|--dry-run) preview=1; options+=("$1"); shift ;;
         --check) check=1; options+=("--check"); shift ;;
         -h|--help) exec python3 "$root/bin/batch_reports.py" --help ;;
         *) options+=("$1"); shift ;;
     esac
 done
+
+# Read-only commands must not create output directories or start a container.
+if (( preview )); then
+    [[ -z "$input_dir" ]] || options+=(--input-dir "$input_dir")
+    [[ -z "$outdir" ]] || options+=(--outdir "$outdir")
+    exec python3 -B "$root/bin/batch_reports.py" "${options[@]}"
+fi
 
 report_directory() {
     local path

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from report_io import ordered_map, progress, status
 from report_paths import discover, file_tag
+from report_registry import SOURCES, registered
 from report_resume import run_checked
 
 BIN = Path(__file__).resolve().parent
@@ -36,12 +37,16 @@ def required(paths, source):
     return paths
 
 
-def inputs(c, relative, suffix, *, nested=False, subdir="", start=0, end=20, threads=None):
-    root = c.input_dir / relative
-    paths = discover(root, suffix, c.scan_threads or threads or c.report_threads,
-                     nested=nested, subdir=subdir, standard=c.report_layout == "standard",
-                     index_dir=Path(c.log_dir) / "path-index", start=start, end=end,
-                     signatures=c.signatures)
+def inputs(c, key, *, start=0, end=20, threads=None):
+    spec = SOURCES[key]
+    root = c.input_dir / spec.directory
+    budget = c.scan_threads or threads or c.report_threads
+    if getattr(c, "registry", None):
+        paths = registered(c, key, budget, start, end)
+    else:
+        paths = discover(root, spec.suffix, budget, nested=spec.subdir is not None, subdir=spec.subdir or "",
+                         standard=c.report_layout == "standard", index_dir=Path(c.log_dir) / "path-index",
+                         start=start, end=end, signatures=c.signatures)
     return required(paths, root)
 
 
@@ -130,6 +135,9 @@ def profiler(c):
 def is6110_inputs(c):
     from build_is6110_tables import TABLE_RE, REMOVED_RE
 
+    if getattr(c, "registry", None):
+        return registered(c, "is6110", c.scan_threads or c.report_threads), True
+
     def visit(directory):
         dirs, tables, tags = [], [], []
         links = False
@@ -186,7 +194,15 @@ def kraken(c):
 def shard_inputs(c):
     shards = c.input_dir / "snp_db/shards"
     names = set()
-    if shards.is_dir():
+    if getattr(c, "registry", None):
+        # The existing merger uses shell globs. Confine it to this generation,
+        # without copying data or letting older files in the source leak in.
+        shards = Path.cwd() / "published-shards"
+        shards.mkdir()
+        for path in registered(c, "snp", c.scan_threads or c.report_threads, end=5):
+            names.add(path.name)
+            (shards / path.name).symlink_to(path)
+    elif shards.is_dir():
         with os.scandir(shards) as entries:
             for entry in entries:
                 if not entry.is_file():
@@ -240,28 +256,15 @@ def prepare(c, key):
         asset = ASSETS / assets[key]
         c.signatures.append(file_tag(asset, asset.stat()))
     if key == "general":
-        return (inputs(c, "stats/picard/wgs", ".CollectWgsMetrics.coverage_metrics",
-                       nested=True, end=10, threads=c.general_threads),
-                inputs(c, "stats/samtools/flagstat", ".flagstat",
-                       nested=True, start=10, threads=c.general_threads))
+        return (inputs(c, "wgs", end=10, threads=c.general_threads),
+                inputs(c, "flagstat", start=10, threads=c.general_threads))
     if key == "is6110":
         return is6110_inputs(c)
     if key == "snp":
         return shard_inputs(c)
     if key in ("filter", "final"):
         return None  # Only depend on completed report tasks.
-    specs = {
-        "samples": ("stats/bcftools", ".bcftools_stats.txt", dict(end=90)),
-        "fastp": ("fastp", ".fastp.json", dict(nested=True, end=90)),
-        "rd": ("rd", ".rd.tsv", dict(nested=True)),
-        "tblg": ("lineage", ".lg.tsv", {}),
-        "tbmix": ("tb-mix", ".mix.tsv", {}),
-        "spoligo": ("spotyping", (".tsv", ".log"), dict(nested=True)),
-        "profiler": ("tb-profiler/drug-resist", ".results.json", dict(nested=True, subdir="results")),
-        "kraken": ("kraken2/combined", ".all_samples.txt", {}),
-    }
-    relative, suffix, options = specs[key]
-    return inputs(c, relative, suffix, **options)
+    return inputs(c, key, end=90 if key in ("samples", "fastp") else 20)
 
 
 if __name__ == "__main__":

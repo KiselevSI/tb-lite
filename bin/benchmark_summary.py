@@ -24,6 +24,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from report_registry import checked_paths, snapshot
+
 RUN_DIR_RE = re.compile(r"^(batch_\d+|final_reports)$")
 
 # Процессы, по которым определяется множество образцов: через них проходит каждый вход.
@@ -203,11 +205,19 @@ def load_environment(bench_dir):
     return {row["key"]: row["value"] for row in read_tsv(path)}
 
 
-def load_fastp(outdir):
+def published_inputs(outdir, registry, key, pattern):
+    if registry is None:
+        yield from outdir.glob(pattern)
+    else:
+        for path, _ in checked_paths(outdir, registry, key):
+            yield path
+
+
+def load_fastp(outdir, registry=None):
     data = {}
     if outdir is None:
         return data
-    for path in outdir.glob("fastp/*/*.fastp.json"):
+    for path in published_inputs(outdir, registry, "fastp", "fastp/*/*.fastp.json"):
         try:
             before = json.loads(path.read_text())["summary"]["before_filtering"]
         except (OSError, ValueError, KeyError):
@@ -219,11 +229,11 @@ def load_fastp(outdir):
     return data
 
 
-def load_coverage(outdir):
+def load_coverage(outdir, registry=None):
     data = {}
     if outdir is None:
         return data
-    for path in outdir.glob("stats/picard/wgs/*/*coverage_metrics"):
+    for path in published_inputs(outdir, registry, "wgs", "stats/picard/wgs/*/*coverage_metrics"):
         try:
             lines = path.read_text().splitlines()
         except OSError:
@@ -550,8 +560,10 @@ def main(argv=None):
     runs = load_runs(bench_dir)
     env = load_environment(bench_dir)
     samples = find_samples(tasks)
-    fastp = load_fastp(args.outdir)
-    coverage = load_coverage(args.outdir)
+    outdir = args.outdir.resolve() if args.outdir else None
+    registry = snapshot(outdir) if outdir is not None else None
+    fastp = load_fastp(outdir, registry)
+    coverage = load_coverage(outdir, registry)
     outdir_bytes = None if args.no_du else dir_size(args.outdir)
 
     total_cpu_h = sum_or_none(t.cpu_hours for t in tasks if is_measured(t))

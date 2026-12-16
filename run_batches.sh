@@ -23,6 +23,7 @@ KRAKEN2_DB_2=""
 KRAKEN2_DB_LABEL_2=""
 BENCHMARK=0
 REPORT_ARGS=()
+REPORT_LAYOUT=auto
 ORIG_ARGS=("$@")
 
 usage() {
@@ -46,7 +47,7 @@ usage() {
   --kraken2_db_2        Путь ко второй Kraken2 БД
   --kraken2_db_label_2  Лейбл второй Kraken2 БД
   --report-jobs N       Сколько отчётных задач выполняется одновременно (3)
-  --report-layout MODE  Поиск путей: scan (по умолчанию) или standard (по именам папок с индексом)
+  --report-layout MODE  auto (реестр при наличии), scan или standard
   --scan-threads N      Потоки поиска на задачу (по умолчанию как при чтении)
   --general-threads N   Потоки чтения для general (8)
   --report-threads N    Потоки чтения на прочую задачу (4)
@@ -90,7 +91,8 @@ while [[ $# -gt 0 ]]; do
         --kraken2_db_2) KRAKEN2_DB_2="$2"; shift 2 ;;
         --kraken2_db_label_2) KRAKEN2_DB_LABEL_2="$2"; shift 2 ;;
         --report-layout)
-            [[ ${2:-} == scan || ${2:-} == standard ]] || { echo "$1: ожидается scan или standard" >&2; exit 2; }
+            [[ ${2:-} == auto || ${2:-} == scan || ${2:-} == standard ]] || { echo "$1: ожидается auto, scan или standard" >&2; exit 2; }
+            REPORT_LAYOUT="$2"
             REPORT_ARGS+=("$1" "$2"); shift 2 ;;
         --report-jobs|--scan-threads|--general-threads|--report-threads|--profiler-jobs|--snp-threads)
             [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "$1: нужно положительное целое число" >&2; exit 2; }
@@ -198,7 +200,17 @@ if [[ -n "$KRAKEN2_DB_2" ]]; then
 fi
 [[ -z "$OUTDIR" ]] && OUTDIR="$(pwd)/results"
 [[ -z "$WORKDIR" ]] && WORKDIR="$(pwd)/work"
+case "$(realpath -m -- "$OUTDIR")" in
+    /tmp|/tmp/*) echo "Выберите каталог результатов вне /tmp" >&2; exit 2 ;;
+esac
 OUTDIR="$(mkdir -p "$OUTDIR" && cd "$OUTDIR" && pwd)"
+# Only one producer may replace the active report inventory for this outdir.
+# Use a writable regular file for NFS locks.
+REGISTRY_LOCK_PATH="$OUTDIR/.tb-lite-publish.lock"
+[[ ! -L "$REGISTRY_LOCK_PATH" ]] || { echo "Недопустимая ссылка: $REGISTRY_LOCK_PATH" >&2; exit 1; }
+exec {REGISTRY_LOCK}>>"$REGISTRY_LOCK_PATH"
+flock -n "$REGISTRY_LOCK" || { echo "Не удалось заблокировать каталог результатов: $OUTDIR" >&2; exit 1; }
+
 LOG_FILE="$(pwd)/batches.log"
 BATCH_DIR="$(pwd)/.batches"
 INPUT_MODE="$(detect_input_mode "$INPUT")"
@@ -443,12 +455,12 @@ record_benchmark_run() {
 
 run_benchmark_summary() {
     echo ""
-    echo "Отчёты готовы. Считаю бенчмарк отдельно (fastp, Picard и du по outdir)..."
-    if python3 "${PIPELINE_DIR}/bin/benchmark_summary.py" --bench-dir "$BENCH_DIR" --outdir "$OUTDIR"; then
+    echo "Отчёты готовы. Считаю бенчмарк отдельно (без du по outdir)..."
+    if python3 "${PIPELINE_DIR}/bin/benchmark_summary.py" --bench-dir "$BENCH_DIR" --outdir "$OUTDIR" --no-du; then
         echo "  Сводка: ${BENCH_DIR}/summary.md"
     else
         echo "  ПРЕДУПРЕЖДЕНИЕ: сводка бенчмарка не построена; запустите вручную:"
-        echo "  python3 ${PIPELINE_DIR}/bin/benchmark_summary.py --bench-dir $BENCH_DIR --outdir $OUTDIR"
+        echo "  python3 ${PIPELINE_DIR}/bin/benchmark_summary.py --bench-dir $BENCH_DIR --outdir $OUTDIR --no-du"
     fi
 }
 
@@ -526,6 +538,14 @@ run_final_reports() {
     return "$exit_code"
 }
 
+REGISTRY_TOOL="${PIPELINE_DIR}/bin/report_registry.py"
+REGISTRY_RUN="$(python3 "$REGISTRY_TOOL" begin "$OUTDIR")"
+REGISTRY_PARTS=0
+# A partial restart may include batches from before publication logging existed.
+if [[ "$REPORT_LAYOUT" == auto && "$RESUME_FROM" == 1 ]]; then
+    REGISTRY_PARTS=$TOTAL_BATCHES
+fi
+
 # --- Запуск батчей ---
 for (( i = RESUME_FROM; i <= TOTAL_BATCHES; i++ )); do
     BATCH_FILE="${BATCH_DIR}/batch_${i}.${BATCH_EXT}"
@@ -574,7 +594,11 @@ for (( i = RESUME_FROM; i <= TOTAL_BATCHES; i++ )); do
 
     BATCH_START=$(date +%s)
     NF_EXIT=0
-    "${NF_CMD[@]}" || NF_EXIT=$?
+    if (( REGISTRY_PARTS )); then
+        TBLITE_REPORT_EVENTS="$REGISTRY_RUN/$i.events" "${NF_CMD[@]}" || NF_EXIT=$?
+    else
+        "${NF_CMD[@]}" || NF_EXIT=$?
+    fi
     if (( BENCHMARK )); then
         # du до очистки work/ — это пиковый объём work/ для батча
         record_benchmark_run "batch_${i}" "$BATCH_SAMPLES" "$BATCH_START" "$(date +%s)" "$NF_EXIT" "$WORKDIR"
@@ -615,6 +639,7 @@ done
 merge_bad_reads
 merge_invalid_fastqs
 merge_unsupported_layouts
+python3 "$REGISTRY_TOOL" finish "$REGISTRY_RUN" --parts "$REGISTRY_PARTS"
 run_final_reports
 if (( BENCHMARK )); then run_benchmark_summary; fi
 

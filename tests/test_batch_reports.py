@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 import batch_report_tasks as jobs
 import batch_reports as reports
 import report_paths
+import report_registry
 import report_resume
 from concat_tables import concatenate
 from report_io import ordered_map
@@ -186,7 +187,7 @@ class PathDiscoveryTest(unittest.TestCase):
         return jobs.required(paths, self.root)
 
     def test_reports_use_directory_inputs_only(self):
-        self.assertEqual(reports.parse_args(["--check"]).report_layout, "scan")
+        self.assertEqual(reports.parse_args(["--check"]).report_layout, "auto")
         sheet = self.root / "old.csv"
         put(sheet, "sample,fastq_1,fastq_2\nA,read1,read2\n")
         for args in (["--samplesheet", str(sheet)], [f"--samplesheet={sheet}"]):
@@ -292,12 +293,13 @@ class SyntheticReports(unittest.TestCase):
         # Run the report writers with private dummy reference files.
         (self.root / "bin").mkdir()
         for name in ("batch_reports.py", "batch_report_tasks.py", "report_io.py", "report_paths.py", "report_resume.py",
-                     "profiler_parser.py",
+                     "report_registry.py", "profiler_parser.py",
                      "filter_tbmix.py", "filter_table_by_samples.py", "concat_tables.py", "build_spoligo_table.py",
                      "build_metrics_table.py", "build_is6110_tables.py", "build_final_table.py",
                      "kraken_top_hits.py", "merge_snp_shards.sh", "write_import_snp_sql.py"):
             shutil.copyfile(ROOT / "bin" / name, self.root / "bin" / name)
         shutil.copyfile(ROOT / "run_batch_reports.sh", self.root / "run_batch_reports.sh")
+        shutil.copyfile(ROOT / "tb-lite.sh", self.root / "tb-lite.sh")
         put(self.root / "assets/h37rv.gbk",
             "LOCUS       MOCK                       1 bp    DNA     linear   UNK 01-JAN-2000\n"
             "DEFINITION  Dummy.\nACCESSION   MOCK\nORIGIN\n        1 n\n//\n")
@@ -328,11 +330,12 @@ class SyntheticReports(unittest.TestCase):
             "name\tA.bracken.add_Unclassified.tsv_frac\ndummy\t1\n")
         put(self.source / "is6110/test/A/A__REF_table.txt", "header\n")
 
-    def collect(self, *args):
+    def collect(self, *args, cli=False):
+        entry = [self.root / "tb-lite.sh", "--reports-only"] if cli else [self.root / "run_batch_reports.sh"]
         env = dict(os.environ, PATH=str(Path(sys.executable).parent) + ":" + os.environ["PATH"],
                    TMPDIR="/tmp", TEMP="/tmp", TMP="/tmp")
         return subprocess.run(
-            ["bash", self.root / "run_batch_reports.sh", "--input-dir", self.source, "--outdir", self.out,
+            ["bash", *entry, "--input-dir", self.source, "--outdir", self.out,
              "--snp-sort-mem", "1M", *args],
             env=env, text=True, capture_output=True, timeout=60,
         )
@@ -447,42 +450,76 @@ class SyntheticReports(unittest.TestCase):
             actual.parent.close()
             expected.parent.close()
 
-    def test_serial_and_parallel_agree(self):
+    def snapshot(self):
         import openpyxl
+        data = {}
+        for path in self.out.rglob("*"):
+            if not path.is_file() or not (self.general in path.parents or self.platform in path.parents):
+                continue
+            if path.suffix == ".xlsx":
+                workbook = openpyxl.load_workbook(path)
+                content = list(workbook.active.values)
+                workbook.close()
+            elif path.suffix == ".gz":
+                content = gzip.decompress(path.read_bytes())
+            else:
+                content = path.read_bytes()
+            data[path.relative_to(self.out)] = content
+        return data
 
-        def snapshot():
-            data = {}
-            for path in self.out.rglob("*"):
-                if not path.is_file() or not (self.general in path.parents or self.platform in path.parents):
-                    continue
-                if path.suffix == ".xlsx":
-                    workbook = openpyxl.load_workbook(path)
-                    content = list(workbook.active.values)
-                    workbook.close()
-                elif path.suffix == ".gz":
-                    content = gzip.decompress(path.read_bytes())
-                else:
-                    content = path.read_bytes()
-                data[path.relative_to(self.out)] = content
-            return data
+    def test_registry_matches_scan_without_unpublished_files(self):
+        flags = ("--with-kraken", "--report-jobs", "5")
+        published = [str(p.relative_to(self.source)) for p in self.source.rglob("*") if p.is_file()]
+        first = self.collect(*flags)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        reference = self.snapshot()
+        self.assertEqual(len(reference), 28)
+        run = report_registry.begin(self.source)
+        pending = self.collect(*flags)
+        self.assertNotEqual(pending.returncode, 0)
+        self.assertIn("не завершён", pending.stderr)
+        self.assertEqual(self.snapshot(), reference)
+        report_registry.seal(run, published)
+        # None of these old files were published during the current run.
+        put(self.source / "fastp/Z/Z.fastp.json", "{}")
+        put(self.source / "is6110/older/Z__REF_table.txt", "header\n")
+        put(self.shards / "samples.stale.txt", "Z\n")
+        put(self.source / "stats/bcftools/Z.bcftools_stats.txt", "old")
+        second = self.collect(*flags, "--resume", cli=True)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("без поиска по каталогам", second.stdout)
+        self.assertIn("отчёты опубликованы", (self.out / reports.STATUS_FILE).read_text())
+        self.assertEqual(self.restored(), set())
+        self.assertEqual(self.snapshot(), reference)
+        for key in ("fastp", "general", "is6110", "snp", "profiler"):
+            self.assertIn("обходов папок 0", (self.out / f"logs/{key}.log").read_text())
+        repeated = self.collect(*flags, "--resume", "--report-layout", "registry")
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertEqual(self.restored(), set(reports.plan(True)))
+        (run / "fastp.list").write_text("")
+        invalid = self.collect(*flags, "--resume")
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("целостность", invalid.stderr)
+        self.assertEqual(self.snapshot(), reference)
 
+    def test_serial_and_parallel_agree(self):
         serial = self.collect("--report-tmpdir", self.root,
                               "--report-jobs", "1", "--report-threads", "1", "--general-threads", "1",
                               "--profiler-jobs", "1", "--snp-threads", "1")
         self.assertEqual(serial.returncode, 0, serial.stderr)
         self.assertIn(f"{self.root}/.tb-lite-work-", serial.stdout)
         self.assertFalse(list(self.root.glob(".tb-lite-work-*")))
-        reference = snapshot()
+        reference = self.snapshot()
         self.assertEqual(len(reference), 28)
         parallel = self.collect("--report-jobs", "4", "--report-threads", "2",
                                 "--report-layout", "standard", "--scan-threads", "3")
         self.assertEqual(parallel.returncode, 0, parallel.stderr)
-        self.assertEqual(snapshot(), reference)
+        self.assertEqual(self.snapshot(), reference)
         self.assertIn("обходов подпапок 0", (self.out / "logs/fastp.log").read_text())
         self.assertIn("обходов подпапок 0", (self.out / "logs/general.log").read_text())
         cached = self.collect("--report-jobs", "4", "--report-layout", "standard")
         self.assertEqual(cached.returncode, 0, cached.stderr)
-        self.assertEqual(snapshot(), reference)
+        self.assertEqual(self.snapshot(), reference)
         self.assertIn("индекс использован", (self.out / "logs/fastp.log").read_text())
         with (self.out / "logs/timings.tsv").open() as fh:
             times = list(csv.DictReader(fh, delimiter="\t"))
@@ -492,7 +529,7 @@ class SyntheticReports(unittest.TestCase):
         scanned = self.collect("--resume", "--report-jobs", "5")
         self.assertEqual(scanned.returncode, 0, scanned.stderr)
         self.assertEqual(self.restored(), set())
-        self.assertEqual(snapshot(), reference)
+        self.assertEqual(self.snapshot(), reference)
 
     def test_batch_destination(self):
         self.out = self.source / "Reports"

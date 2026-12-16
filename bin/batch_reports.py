@@ -14,9 +14,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from report_registry import snapshot
 from report_resume import code_signature
 
 BIN = Path(__file__).resolve().parent
@@ -37,7 +39,10 @@ def parse_args(argv=None):
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         allow_abbrev=False,
     )
-    parser.add_argument("--check", action="store_true", help="проверить окружение без чтения результатов")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="проверить окружение без чтения результатов")
+    modes.add_argument("--status", action="store_true", help="показать последний статус сборки в --outdir")
+    modes.add_argument("--dry-run", action="store_true", help="показать источник путей и план без записи файлов")
     parser.add_argument("--input-dir", default=argparse.SUPPRESS, help="каталог готовых данных батчей (чтение)")
     parser.add_argument("--resume", action="store_true", help="восстановить проверенные задачи из --outdir")
     parser.add_argument("--outdir", default=argparse.SUPPRESS, help="куда записать general/ и tb-platform/")
@@ -45,8 +50,9 @@ def parse_args(argv=None):
     parser.add_argument("--report-tmpdir", default=argparse.SUPPRESS,
                         help="каталог для временных файлов (по умолчанию внутри --outdir)")
     parser.add_argument("--report-jobs", type=positive, default=3, help="одновременно работающих задач")
-    parser.add_argument("--report-layout", choices=("scan", "standard"), default="scan",
-                        help="scan ищет все совпадения, standard строит пути по именам папок образцов")
+    parser.add_argument("--report-layout", choices=("auto", "scan", "standard", "registry"), default="auto",
+                        help="auto использует реестр при наличии, иначе scan. registry требует готовый реестр. "
+                             "scan ищет все совпадения, standard строит пути по именам папок образцов")
     parser.add_argument("--scan-threads", type=positive,
                         help="потоки поиска на задачу (по умолчанию как для чтения этой задачи)")
     parser.add_argument("--report-threads", type=positive, default=4, help="потоки чтения на задачу")
@@ -56,7 +62,9 @@ def parse_args(argv=None):
     parser.add_argument("--snp-sort-mem", default="2G", help="начальный буфер на один вызов GNU sort, например 8G")
     parser.add_argument("--with-kraken", action="store_true", help="добавить готовые сводки Kraken")
     args = parser.parse_args(argv)
-    if not args.check and not (getattr(args, "input_dir", "") and getattr(args, "outdir", "")):
+    if args.status and not getattr(args, "outdir", ""):
+        parser.error("для --status укажите --outdir")
+    if not (args.check or args.status) and not (getattr(args, "input_dir", "") and getattr(args, "outdir", "")):
         parser.error("укажите --input-dir и --outdir")
     if not re.fullmatch(r"[1-9][0-9]*[KMGT%]?", args.snp_sort_mem):
         parser.error("--snp-sort-mem: ожидается положительный размер, например 2G")
@@ -102,6 +110,17 @@ def format_elapsed(seconds):
     return f"{hours:02}:{rem // 60:02}:{rem % 60:02}"
 
 
+STATUS_FILE = ".batch-reports-status.txt"
+
+
+def show_status(out):
+    for path in (out / STATUS_FILE, out / "Reports" / STATUS_FILE):
+        if path.is_file() and not path.is_symlink():
+            print(path.read_text(encoding="utf-8"), end="")
+            return
+    raise RuntimeError(f"В {out} ещё нет статуса сборки отчётов")
+
+
 class Display:
     def __init__(self, stream):
         self.stream = stream
@@ -110,11 +129,50 @@ class Display:
         self.color = self.live and "NO_COLOR" not in os.environ
         self.lines = 0
         self.previous = {}
+        self.destination = None
+        self.last_update = None
+        self.tasks = {}
+
+    @contextmanager
+    def monitor(self, out):
+        # The output lock is held for this entire interval, including publication.
+        self.destination = out / STATUS_FILE
+        self.save("подготовка")
+        try:
+            yield
+        except BaseException:
+            self.save("остановлено")
+            raise
+        else:
+            self.save("отчёты опубликованы")
+
+    def save(self, phase):
+        if self.destination is None:
+            return
+        now = time.monotonic()
+        if phase == "сборка" and self.last_update is not None and now - self.last_update < 5:
+            return
+        self.last_update = now if phase == "сборка" else None
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S %z")
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.destination.parent, mode="w", encoding="utf-8",
+                                             delete=False) as handle:
+                print(f"TB-Lite · {phase} · прошло {self.elapsed()} · обновлено {stamp}", file=handle)
+                for task in self.tasks.values():
+                    percent = "…" if task.percent < 0 else f"{task.percent}%"
+                    print(f"{task.label:<18} {task.state:<9} {percent:>4}  "
+                          f"{format_elapsed(task.elapsed)}  {task.detail}".rstrip(), file=handle)
+            os.replace(handle.name, self.destination)
+        except OSError as exc:
+            self.destination = None
+            print(f"Статус для --status недоступен: {exc}", file=self.stream)
 
     def elapsed(self):
         return format_elapsed(time.monotonic() - self.started)
 
     def show(self, tasks):
+        self.tasks = tasks
+        self.save("сборка")
         elapsed = self.elapsed()
         width = shutil.get_terminal_size((100, 24)).columns - 1
         if self.live:
@@ -239,6 +297,35 @@ def schedule(args, work, stage, logs, display, lock_fd):
                 print(key, state, task.elapsed, sep="\t", file=timing)
 
 
+def select_inputs(args):
+    source = Path(args.input_dir).resolve(strict=True)
+    if not source.is_dir():
+        raise RuntimeError(f"Нет каталога с данными {source}")
+    args.registry = snapshot(source) if args.report_layout in ("registry", "auto") else None
+    if args.registry:
+        args.report_layout = "registry"
+        print(f"Реестр публикации · {args.registry['run']} · без поиска по каталогам", flush=True)
+    elif args.report_layout == "registry":
+        raise RuntimeError(f"В {source} нет готового реестра публикации")
+    else:
+        if args.report_layout == "auto":
+            args.report_layout = "scan"
+        print(f"Поиск {args.report_layout} · потоки на задачу {args.scan_threads or 'как при чтении'}", flush=True)
+    return source
+
+
+def preview(args):
+    source = select_inputs(args)
+    print(f"Данные: {source}\nОтчёты: {Path(args.outdir).resolve()}")
+    print("План без вычислений · проверка файлов и окружения не выполнялась")
+    for task in plan(args.with_kraken).values():
+        print(f"  · {task.label}")
+    if args.registry:
+        print("Записи в реестре публикации")
+        for key, meta in args.registry["files"].items():
+            print(f"  {key:<12} {meta['count']:,}")
+
+
 def build(args):
     if sys.version_info < (3, 10):
         raise RuntimeError(f"{sys.executable}: нужен Python 3.10 или новее")
@@ -262,13 +349,10 @@ def build(args):
     print(f"TB-Lite · {sys.executable} · одновременно задач {args.report_jobs} · "
           f"потоки чтения {args.report_threads}, general {args.general_threads} · "
           f"процессы JSON {args.profiler_jobs} · SNP {args.snp_threads}, sort {args.snp_sort_mem}", flush=True)
-    print(f"Поиск {args.report_layout} · потоки на задачу {args.scan_threads or 'как при чтении'}", flush=True)
     if args.check:
         return
     display = Display(sys.stderr)
-    source = Path(args.input_dir).resolve(strict=True)
-    if not source.is_dir():
-        raise RuntimeError(f"Нет каталога с данными {source}")
+    source = select_inputs(args)
     out = Path(args.outdir).resolve()
     logs = Path(getattr(args, "log_dir", out / "logs")).resolve()
     if out.is_relative_to("/tmp") or logs.is_relative_to("/tmp"):
@@ -289,7 +373,7 @@ def build(args):
         checkpoints.mkdir(mode=0o700, exist_ok=True)
         print(f"Контрольные точки: {checkpoints} · "
               f"{'проверка и восстановление' if args.resume else 'новая сборка'}", flush=True)
-        with tempfile.TemporaryDirectory(dir=scratch, prefix=".tb-lite-work-") as work, \
+        with display.monitor(out), tempfile.TemporaryDirectory(dir=scratch, prefix=".tb-lite-work-") as work, \
              tempfile.TemporaryDirectory(dir=out, prefix=".reports-") as stage:
             stage = Path(stage)
             (stage / "general").mkdir()
@@ -297,9 +381,12 @@ def build(args):
             # Keep the output lock alive if the parent is killed mid-checkpoint.
             try:
                 schedule(args, Path(work), stage, logs, display, lock.fileno())
+                display.save("публикация")
             except (OSError, RuntimeError, KeyboardInterrupt):
                 print("Для продолжения повторите команду сборки с --resume и тем же --outdir.", file=sys.stderr)
                 raise
+            if args.registry and snapshot(source) != args.registry:
+                raise RuntimeError("За время сборки изменился реестр публикации. Отчёты не заменены.")
             # Never replace the Reports tree: it contains unrelated and per-batch outputs.
             files = [(src, out / src.relative_to(stage))
                      for src in sorted(stage.rglob("*")) if src.is_file()]
@@ -316,7 +403,13 @@ def build(args):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        build(parse_args())
+        options = parse_args()
+        if options.status:
+            show_status(Path(options.outdir))
+        elif options.dry_run:
+            preview(options)
+        else:
+            build(options)
     except KeyboardInterrupt:
         sys.exit(130)
     except (OSError, RuntimeError, ValueError) as exc:
