@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from report_observer import ReportObserver
 from report_registry import snapshot
 from report_resume import code_signature
 
@@ -43,6 +44,14 @@ def parse_args(argv=None):
     modes.add_argument("--check", action="store_true", help="проверить окружение без чтения результатов")
     modes.add_argument("--status", action="store_true", help="показать последний статус сборки в --outdir")
     modes.add_argument("--dry-run", action="store_true", help="показать источник путей и план без записи файлов")
+    parser.add_argument("--watch", action="store_true", help="обновлять --status до конца сборки")
+    parser.add_argument("--progress", choices=("auto", "compact", "detailed"), default="auto",
+                        help="вид панели отчётов")
+    parser.add_argument("--no-color", action="store_true", help="отключить цвета")
+    parser.add_argument("--no-progress", action="store_true", help="скрыть панель, сохранив --status и журналы")
+    parser.add_argument("--benchmark", action="store_true", help="сохранить метрики и HTML для сборки отчётов")
+    parser.add_argument("--benchmark-interval", type=positive, default=5,
+                        help="интервал замеров при --benchmark, секунды")
     parser.add_argument("--input-dir", default=argparse.SUPPRESS, help="каталог готовых данных батчей (чтение)")
     parser.add_argument("--resume", action="store_true", help="восстановить проверенные задачи из --outdir")
     parser.add_argument("--outdir", default=argparse.SUPPRESS, help="куда записать general/ и tb-platform/")
@@ -62,6 +71,8 @@ def parse_args(argv=None):
     parser.add_argument("--snp-sort-mem", default="2G", help="начальный буфер на один вызов GNU sort, например 8G")
     parser.add_argument("--with-kraken", action="store_true", help="добавить готовые сводки Kraken")
     args = parser.parse_args(argv)
+    if args.watch and not args.status:
+        parser.error("--watch доступен только с --status")
     if args.status and not getattr(args, "outdir", ""):
         parser.error("для --status укажите --outdir")
     if not (args.check or args.status) and not (getattr(args, "input_dir", "") and getattr(args, "outdir", "")):
@@ -82,6 +93,8 @@ class Task:
     started: float = 0
     elapsed: int = 0
     restored: bool = False
+    finished: float | None = None
+    exit_code: int | None = None
 
 
 def plan(kraken):
@@ -113,20 +126,44 @@ def format_elapsed(seconds):
 STATUS_FILE = ".batch-reports-status.txt"
 
 
-def show_status(out):
-    for path in (out / STATUS_FILE, out / "Reports" / STATUS_FILE):
-        if path.is_file() and not path.is_symlink():
-            print(path.read_text(encoding="utf-8"), end="")
-            return
-    raise RuntimeError(f"В {out} ещё нет статуса сборки отчётов")
+def show_status(out, watch=False):
+    candidates = (out / STATUS_FILE, out / "Reports" / STATUS_FILE)
+    path = next((p for p in candidates if p.is_file() and not p.is_symlink()), None)
+    if path is None:
+        raise RuntimeError(f"В {out} ещё нет статуса сборки отчётов")
+    previous = None
+    changed = time.monotonic()
+    live = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+    while True:
+        current = path.read_text(encoding="utf-8")
+        if not current:
+            raise RuntimeError(f"Пустой файл статуса {path}")
+        if current != previous:
+            if previous and live:
+                print(f"\033[{previous.count(chr(10))}A\033[J", end="")
+            print(current, end="", flush=True)
+            previous = current
+            changed = time.monotonic()
+        if not watch:
+            return 0
+        phase = current.partition("\n")[0].partition(" · ")[2].partition(" · ")[0]
+        if phase == "отчёты опубликованы":
+            return 0
+        if phase == "остановлено":
+            return 1
+        if time.monotonic() - changed >= 90:
+            raise RuntimeError("Статус не обновлялся 90 с. Состояние сборки неизвестно.")
+        time.sleep(2)
 
 
 class Display:
-    def __init__(self, stream):
+    def __init__(self, stream, *, mode="auto", color=True, enabled=True):
         self.stream = stream
+        self.mode = mode
+        self.enabled = enabled
         self.started = time.monotonic()
         self.live = stream.isatty() and os.environ.get("TERM") != "dumb"
-        self.color = self.live and "NO_COLOR" not in os.environ
+        self.color = color and self.live and "NO_COLOR" not in os.environ
         self.lines = 0
         self.previous = {}
         self.destination = None
@@ -173,18 +210,39 @@ class Display:
     def show(self, tasks):
         self.tasks = tasks
         self.save("сборка")
+        if not self.enabled:
+            return
         elapsed = self.elapsed()
-        width = shutil.get_terminal_size((100, 24)).columns - 1
-        if self.live:
-            if self.lines:
-                print(f"\033[{self.lines}A", file=self.stream, end="")
+        terminal = shutil.get_terminal_size((100, 24))
+        width = max(1, terminal.columns - 1)
+        compact = self.mode == "compact" or (self.mode == "auto" and self.live
+                                            and (terminal.lines < len(tasks) + 2 or width < 68))
+        if self.live or compact:
             done = sum(t.state == "готово" for t in tasks.values())
             active = sum(t.state == "идёт" for t in tasks.values())
             waiting = sum(t.state == "очередь" for t in tasks.values())
-            title = (f"TB-Lite Отчёты · прошло {elapsed} · готово {done}/{len(tasks)}"
-                     f" · в работе {active} · в очереди {waiting}")
-            print("\033[2K" + title[:width], file=self.stream)
-            self.lines = len(tasks) + 1
+            failed = sum(t.state == "ошибка" for t in tasks.values())
+            if compact:
+                counts = (done, active, waiting, failed)
+                if not self.live and self.previous.get("summary") == counts:
+                    return
+                self.previous["summary"] = counts
+                title = (f"{elapsed} · готово {done}/{len(tasks)} · в работе {active}"
+                         f" · в очереди {waiting} · ошибок {failed}")
+            else:
+                title = (f"TB-Lite Отчёты · прошло {elapsed} · готово {done}/{len(tasks)}"
+                         f" · в работе {active} · в очереди {waiting}")
+            if self.live:
+                if self.lines:
+                    clear = "\033[J" if self.lines > 1 and compact else ""
+                    print(f"\033[{self.lines}A{clear}", file=self.stream, end="")
+                print("\033[2K" + title[:width], file=self.stream)
+                self.lines = 1 if compact else len(tasks) + 1
+            else:
+                print(title, file=self.stream)
+            if compact:
+                self.stream.flush()
+                return
         for key, task in tasks.items():
             counting = task.percent < 0 and task.state == "идёт"
             step = (task.state, task.percent // 10, task.elapsed // 60 if counting else 0)
@@ -223,10 +281,12 @@ def stop_workers(tasks):
         except subprocess.TimeoutExpired:
             os.killpg(t.process.pid, signal.SIGKILL)
             t.process.wait()
+        t.finished, t.exit_code = time.monotonic(), t.process.returncode
+        t.elapsed = int(t.finished - t.started)
         t.state, t.detail = "отменено", ""
 
 
-def schedule(args, work, stage, logs, display, lock_fd):
+def schedule(args, work, stage, logs, display, lock_fd, observer):
     tasks = plan(args.with_kraken)
     config = dict(vars(args), stage=str(stage), log_dir=str(logs), code_signature=code_signature(),
                   dependencies={key: t.needs for key, t in tasks.items()})
@@ -248,6 +308,7 @@ def schedule(args, work, stage, logs, display, lock_fd):
                         t.percent = min(99, int(value))
                     continue
                 t.process = None
+                t.finished, t.exit_code = time.monotonic(), code
                 if code:
                     t.state, t.detail = "ошибка", f"код {code}"
                     log = logs / f"{key}.log"
@@ -282,6 +343,7 @@ def schedule(args, work, stage, logs, display, lock_fd):
                 if any(t.state != "готово" for t in tasks.values()):
                     raise RuntimeError("Невыполнимые зависимости отчётов")
                 break
+            observer.sample(tasks)
             display.show(tasks)
             time.sleep(0.5)
     finally:
@@ -351,7 +413,7 @@ def build(args):
           f"процессы JSON {args.profiler_jobs} · SNP {args.snp_threads}, sort {args.snp_sort_mem}", flush=True)
     if args.check:
         return
-    display = Display(sys.stderr)
+    display = Display(sys.stderr, mode=args.progress, enabled=not args.no_progress, color=not args.no_color)
     source = select_inputs(args)
     out = Path(args.outdir).resolve()
     logs = Path(getattr(args, "log_dir", out / "logs")).resolve()
@@ -373,14 +435,17 @@ def build(args):
         checkpoints.mkdir(mode=0o700, exist_ok=True)
         print(f"Контрольные точки: {checkpoints} · "
               f"{'проверка и восстановление' if args.resume else 'новая сборка'}", flush=True)
-        with display.monitor(out), tempfile.TemporaryDirectory(dir=scratch, prefix=".tb-lite-work-") as work, \
+        observer = ReportObserver(out, logs, benchmark=args.benchmark, interval=args.benchmark_interval,
+                                  resume=args.resume)
+        with observer.track(display), display.monitor(out), \
+             tempfile.TemporaryDirectory(dir=scratch, prefix=".tb-lite-work-") as work, \
              tempfile.TemporaryDirectory(dir=out, prefix=".reports-") as stage:
             stage = Path(stage)
             (stage / "general").mkdir()
             (stage / "tb-platform").mkdir()
             # Keep the output lock alive if the parent is killed mid-checkpoint.
             try:
-                schedule(args, Path(work), stage, logs, display, lock.fileno())
+                schedule(args, Path(work), stage, logs, display, lock.fileno(), observer)
                 display.save("публикация")
             except (OSError, RuntimeError, KeyboardInterrupt):
                 print("Для продолжения повторите команду сборки с --resume и тем же --outdir.", file=sys.stderr)
@@ -405,7 +470,7 @@ if __name__ == "__main__":
     try:
         options = parse_args()
         if options.status:
-            show_status(Path(options.outdir))
+            sys.exit(show_status(Path(options.outdir), options.watch))
         elif options.dry_run:
             preview(options)
         else:

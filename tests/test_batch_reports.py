@@ -293,7 +293,7 @@ class SyntheticReports(unittest.TestCase):
         # Run the report writers with private dummy reference files.
         (self.root / "bin").mkdir()
         for name in ("batch_reports.py", "batch_report_tasks.py", "report_io.py", "report_paths.py", "report_resume.py",
-                     "report_registry.py", "profiler_parser.py",
+                     "report_registry.py", "report_observer.py", "report_dashboard.html", "profiler_parser.py",
                      "filter_tbmix.py", "filter_table_by_samples.py", "concat_tables.py", "build_spoligo_table.py",
                      "build_metrics_table.py", "build_is6110_tables.py", "build_final_table.py",
                      "kraken_top_hits.py", "merge_snp_shards.sh", "write_import_snp_sql.py"):
@@ -350,9 +350,17 @@ class SyntheticReports(unittest.TestCase):
         original = counts.read_text()
         counts.unlink()
         put(self.platform / "general.tsv", "previous")
-        failed = self.collect("--report-jobs", "1")
+        failed = self.collect("--report-jobs", "1", "--benchmark", "--benchmark-interval", "1", cli=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("snp.log", failed.stderr)
+        self.assertIn("snp.log", (self.out / "logs/error.log").read_text())
+        with (self.out / "logs/errors.tsv").open() as stream:
+            errors = list(csv.DictReader(stream, delimiter="\t"))
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["task"], "snp")
+        attempt = self.out / "benchmark" / errors[0]["run"]
+        self.assertIn("ошибка", (attempt / "summary.tsv").read_text())
+        self.assertIn("Сборка отчётов", (attempt / "benchmark.html").read_text())
         self.assertIn("--resume", failed.stderr)
         self.assertEqual((self.platform / "general.tsv").read_text(), "previous")
         self.assertFalse((self.out / ".batch-reports-resume/snp.json").exists())
@@ -369,9 +377,17 @@ class SyntheticReports(unittest.TestCase):
         book = openpyxl.load_workbook(self.general / "FINAL_TABLE.xlsx")
         self.assertEqual([row[0] for row in list(book.active.values)[2:]], ["A", "B"])
         book.close()
-        repeated = self.collect(*flags)
+        repeated = self.collect(*flags, "--benchmark", "--no-progress")
         self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertNotIn("идёт", repeated.stderr)
         self.assertEqual(self.restored(), set(reports.plan(False)))
+        successful = [p for p in (self.out / "benchmark").iterdir() if p != attempt]
+        self.assertEqual(len(successful), 1)
+        with (successful[0] / "summary.tsv").open() as stream:
+            summary = next(csv.DictReader(stream, delimiter="\t"))
+        self.assertEqual(summary["restored"], "12")
+        self.assertEqual(summary["status"], "завершено")
+        self.assertTrue((attempt / "benchmark.html").is_file())
         # A same-size edit deep inside a sample folder must invalidate its consumers.
         put(self.source / "stats/samtools/flagstat/A/A.flagstat", "mapped (60.0%)\n")
         put(self.platform / "rd.tsv", "corrupted")
@@ -417,6 +433,7 @@ class SyntheticReports(unittest.TestCase):
         self.assertIn("Поиск fastp · файлов 2 ·", (self.out / "logs/fastp.log").read_text())
         self.assertNotIn("\033", result.stderr)
         self.assertEqual(source_snapshot(), original_files)
+        self.assertFalse((self.out / "benchmark").exists())
         self.assertFalse((self.out / "Reports").exists())
         self.assertTrue((self.out / "logs/timings.tsv").is_file())
         for name in ("general.tsv", "tbmix.total.tsv", "filter.tbmix.tsv", "tblg.total.tsv"):

@@ -55,7 +55,12 @@ usage() {
   --snp-threads N       Потоки sort и pigz (4)
   --snp-sort-mem SIZE   Буфер sort для SNP (2G)
   --report-tmpdir DIR   Временный каталог отчётов (по умолчанию внутри <outdir>/Reports)
-  --benchmark    Сохранить трассировку Nextflow и метрики производительности
+  --progress MODE       Вид панели отчётов (auto, compact, detailed)
+  --no-progress         Скрыть панель отчётов
+  --no-color            Отключить цвета панели отчётов
+  --benchmark-interval N  Интервал замеров для отчётов в секундах (5)
+  --benchmark    Сохранить HTML и TSV сборки отчётов в <outdir>/Reports/benchmark/,
+                 трассировку Nextflow и метрики производительности
                  в <outdir>/benchmark/ (время, CPU, память, образцов в час)
   --help         Показать справку
 
@@ -94,7 +99,11 @@ while [[ $# -gt 0 ]]; do
             [[ ${2:-} == auto || ${2:-} == scan || ${2:-} == standard ]] || { echo "$1: ожидается auto, scan или standard" >&2; exit 2; }
             REPORT_LAYOUT="$2"
             REPORT_ARGS+=("$1" "$2"); shift 2 ;;
-        --report-jobs|--scan-threads|--general-threads|--report-threads|--profiler-jobs|--snp-threads)
+        --progress)
+            [[ ${2:-} == auto || ${2:-} == compact || ${2:-} == detailed ]] || { echo "$1: ожидается auto, compact или detailed" >&2; exit 2; }
+            REPORT_ARGS+=("$1" "$2"); shift 2 ;;
+        --no-progress|--no-color) REPORT_ARGS+=("$1"); shift ;;
+        --report-jobs|--scan-threads|--general-threads|--report-threads|--profiler-jobs|--snp-threads|--benchmark-interval)
             [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "$1: нужно положительное целое число" >&2; exit 2; }
             REPORT_ARGS+=("$1" "$2"); shift 2 ;;
         --snp-sort-mem)
@@ -519,6 +528,7 @@ run_final_reports() {
                --input-dir "$OUTDIR" --outdir "$OUTDIR/Reports"
                --log-dir "$OUTDIR/batch_reports/logs" "${REPORT_ARGS[@]}")
     if (( WITH_KRAKEN )); then cmd+=(--with-kraken); fi
+    if (( BENCHMARK )); then cmd+=(--benchmark); fi
 
     echo ""
     echo "Собираю общий Reports/..."

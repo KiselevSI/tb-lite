@@ -18,8 +18,11 @@ TB-Lite · отчёты без Nextflow
 
   ./tb-lite.sh --check [--profile conda|docker|singularity|local]
   ./tb-lite.sh --dry-run --input-dir DIR --outdir REPORTS
-  ./tb-lite.sh --reports-only --input-dir DIR --outdir REPORTS [--resume]
-  ./tb-lite.sh --status --outdir REPORTS
+  ./tb-lite.sh --reports-only --input-dir DIR --outdir REPORTS [--resume] [--benchmark]
+  ./tb-lite.sh --status --outdir REPORTS [--watch]
+
+Панель      --progress auto|compact|detailed, --no-progress, --no-color
+Бенчмарк    --benchmark [--benchmark-interval СЕК] · HTML и TSV в REPORTS/benchmark/
 
 В обычном запуске run_batches.sh отчёты собираются автоматически.
 Для всех параметров отчётов используйте ./tb-lite.sh --reports-only --help.
