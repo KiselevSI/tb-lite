@@ -1,0 +1,59 @@
+modules:
+  - name: prepare
+    label: Demo prepare
+    group: Входные данные
+    inputs: {}
+    outputs: {record: record.json}
+    dependencies: []
+    environment: python
+    resources: {cpus: 1, memory: 128MB}
+    error_strategy: inherit
+    publish:
+      record: {path: 'demo/input/{item}.json', policy: keep}
+    enabled: true
+    code: [stages/demo_task.py]
+    command: ['{python}', '{root}/stages/demo_task.py', prepare, '{record}', '{inputs}', '{work}', '{settings}', '{attempt}']
+  - name: transform
+    label: Demo transform
+    group: Обработка записей
+    inputs: {record: prepare.record}
+    outputs: {record: record.json}
+    dependencies: [prepare]
+    environment: python
+    resources: {cpus: 2, memory: 256MB}
+    error_strategy: inherit
+    publish:
+      record: {path: 'demo/transformed/{item}.json', policy: keep}
+    enabled: true
+    code: [stages/demo_task.py]
+    command: ['{python}', '{root}/stages/demo_task.py', transform, '{record}', '{inputs}', '{work}', '{settings}', '{attempt}']
+  - name: inspect
+    label: Demo inspect
+    group: Обработка записей
+    inputs: {record: prepare.record}
+    outputs: {record: record.json}
+    dependencies: [prepare]
+    environment: python
+    resources: {cpus: 1, memory: 128MB}
+    error_strategy: inherit
+    publish:
+      record: {path: 'demo/inspection/{item}.json', policy: keep}
+    enabled: true
+    code: [stages/demo_task.py]
+    command: ['{python}', '{root}/stages/demo_task.py', inspect, '{record}', '{inputs}', '{work}', '{settings}', '{attempt}']
+  - name: demo_reports
+    label: Demo summary.tsv
+    group: Финальные отчёты
+    scope: cohort
+    report: true
+    inputs: {transformed: transform.record, inspected: inspect.record}
+    outputs: {table: summary.tsv}
+    dependencies: [transform, inspect]
+    environment: python
+    resources: {cpus: 1, memory: 128MB}
+    error_strategy: inherit
+    publish:
+      table: {path: Reports/demo/summary.tsv, policy: keep}
+    enabled: true
+    code: [stages/demo_task.py]
+    command: ['{python}', '{root}/stages/demo_task.py', report, '{record}', '{inputs}', '{work}', '{settings}', '{attempt}']
