@@ -12,7 +12,7 @@ original=("$@")
 while (($#)); do
     case "$1" in
         --reports-only) reports=1; shift ;;
-        --workflow|--workflow=*|--input-mode|--config|--input|--machine-profile|--print-config|--version|--max-cpus|--max-memory|--max-jobs|--min-free-disk|--error-strategy|--max-retries|--keep-temp|--skip-reports)
+        --workflow|--workflow=*|--tools-config|--tools-config=*|--input-mode|--config|--input|--machine-profile|--print-config|--version|--max-cpus|--max-memory|--max-jobs|--min-free-disk|--error-strategy|--max-retries|--keep-temp|--skip-reports)
             engine=1; args+=("$1"); shift ;;
         --config=*|--input=*|--machine-profile=*|--max-cpus=*|--max-memory=*|--max-jobs=*)
             engine=1; args+=("$1"); shift ;;

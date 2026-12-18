@@ -78,6 +78,7 @@ PROGRAMS = {
     'spotyping': ('spotyping', 2, 6, 'Генотипирование'),
     'mosdepth': ('mosdepth', 6, 8, 'Генотипирование'),
     'rd': ('rd', 1, 4, 'Генотипирование'),
+    'profiler_bam': ('samtools', 1, 4, 'Генотипирование'),
     'profiler': ('profiler', 6, 8, 'Генотипирование'),
     'ismapper': ('ismapper', 6, 8, 'Генотипирование'),
     'kraken': ('kraken', 6, 8, 'Таксономия'),

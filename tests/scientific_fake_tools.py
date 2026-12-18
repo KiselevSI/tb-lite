@@ -196,6 +196,8 @@ elif name == 'mosdepth':
     put(prefix + '.per-base.bed.gz', 'NC_000962.3\t0\t1000\t40\n')
     put(prefix + '.per-base.bed.gz.csi')
 elif name == 'tb-profiler':
+    bam = Path(option('--bam'))
+    assert bam.is_file() and Path(str(bam) + '.bai').is_file(), 'missing prepared BAM/index'
     prefix = option('--prefix')
     database = json.loads((Path(option('--external_db')) / 'variables.json').read_text())
     put('results/' + prefix + '.results.json', json.dumps({'drtype': 'test', 'pipeline': {'db_version': database['version']}}))

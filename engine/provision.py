@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import signal
@@ -171,12 +172,58 @@ def conda_inventory(prefix):
     return {p.name: digest(p) for p in metadata}
 
 
+def apply_package_versions(data, pins):
+    """Replace direct requirements in a private, freshly loaded specification."""
+    required = set()
+    for i, spec in enumerate(data['dependencies']):
+        if not isinstance(spec, str):  # pip dependencies use a different resolver.
+            if isinstance(spec, dict):
+                for req in spec.get('pip', []):
+                    if re.split(r'[<=>!~ ;\[]', req, maxsplit=1)[0].lower() in pins:
+                        raise ValueError(f'Пакет pip {req} нельзя переопределить пином Conda')
+            continue
+        channel, sep, body = spec.rpartition('::')
+        match = re.match(r'([a-zA-Z0-9._-]+)(.*)', body)
+        if not match or match[1] not in pins:
+            continue
+        name, constraint = match.groups()
+        required.add(name)
+        version = pins[name]
+        # Retain an explicit build when pinning the same version. A different
+        # version may need a different build, which the solver selects.
+        fixed = re.fullmatch(r'={1,2}([^=<>!, ]+)(?:=([^= ]+))?', constraint)
+        build = f'={fixed[2]}' if fixed and fixed[1] == version and fixed[2] else ''
+        data['dependencies'][i] = f'{channel}{sep}{name}=={version}{build}'
+    return required
+
+
+def verify_package_versions(prefix, pins, required):
+    if not pins:
+        return
+    installed = {}
+    for path in (prefix / 'conda-meta').glob('*.json'):
+        meta = json.loads(path.read_bytes())
+        name = meta.get('name')
+        if name in pins:
+            installed[name] = meta.get('version')
+    for name in sorted(required | installed.keys()):
+        if installed.get(name) != pins[name]:
+            raise ValueError(f'{prefix}: {name}={installed.get(name, "отсутствует")}, требуется {pins[name]}')
+
+
 def conda_prefix(config, name, definition, *, create=False, progress=None):
+    policy = config['tools']
+    pins = dict(policy['versions'], **policy['environment_versions'].get(name, {}))
     explicit = definition.get('conda_prefix')
     if explicit:
         prefix = Path(explicit).expanduser().resolve()
         if not (prefix / 'conda-meta').is_dir():
             raise ValueError(f'{name}: нужен существующий conda_prefix: {prefix}')
+        required = set()
+        source = definition.get('environment_file')
+        if pins and source and Path(source).is_file():
+            required = apply_package_versions(read_yaml(source), pins)
+        verify_package_versions(prefix, pins, required)
         return prefix, None
     source = definition.get('environment_file')
     if not source:
@@ -186,9 +233,20 @@ def conda_prefix(config, name, definition, *, create=False, progress=None):
     if set(data) - {'channels', 'dependencies', 'name'} or not isinstance(data.get('dependencies'), list) or not data['dependencies']:
         raise ValueError(f'Некорректная Conda-спецификация: {source}')
     data.pop('name', None)
+    required = apply_package_versions(data, pins) if pins else set()
     content = __import__('yaml').safe_dump(data, sort_keys=True)
     recipe = dict(version=1, specification=data, platform=platform.system(), machine=platform.machine(),
                   subdir=os.environ.get('CONDA_SUBDIR', ''))
+
+    if pins:
+        recipe['pinned_packages'] = pins
+    ambient_pins = os.environ.get('CONDA_PINNED_PACKAGES')
+    if ambient_pins:
+        recipe['ambient_pins'] = ambient_pins
+
+    def validate(prefix):
+        verify_package_versions(prefix, pins, required)
+        return conda_inventory(prefix)
 
     def build(prefix, log, fd):
         executable = shutil.which(config['conda']['executable'])
@@ -199,8 +257,13 @@ def conda_prefix(config, name, definition, *, create=False, progress=None):
         atomic_text(specification, content)
         env = dict(conda_environment(), CONDA_PKGS_DIRS=str(root / 'pkgs'), CONDA_CHANNEL_PRIORITY='strict',
                    CONDA_REMOTE_MAX_RETRIES='0', PYTHONNOUSERSITE='1')
+        if pins:
+            constraints = [f'{pkg}=={version}' for pkg, version in sorted(pins.items())]
+            if ambient_pins:
+                constraints.insert(0, ambient_pins)
+            env['CONDA_PINNED_PACKAGES'] = '&'.join(constraints)
         run_command([executable, 'env', 'create', '--yes', '--prefix', prefix, '--file', specification],
                     root, env, log, config['conda']['timeout'], fd, progress)
 
-    info = cached_build(config, 'envs', recipe, build, conda_inventory, create=create, progress=progress)
+    info = cached_build(config, 'envs', recipe, build, validate, create=create, progress=progress)
     return Path(info['path']), dict(recipe_sha256=key_for(recipe), specification=str(source), packages=info['validation'])

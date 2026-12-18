@@ -80,6 +80,14 @@ def configure(config):
             positive(resources['memory'], name + '.memory')
     for name, definition in ENVIRONMENTS.items():
         config['environments'][name] = dict(definition, **config['environments'].get(name, {}))
+    bwa = config['environments']['bwa']
+    samtools = config['environments']['samtools']
+    pure = Path(ENVIRONMENTS['bwa']['environment_file'])
+    combined = pure.with_name('combined.yaml')
+    if bwa.get('environment_file') in (str(pure), str(combined)):
+        mixed = (bwa.get('profile', config['profile']) == 'conda'
+                 and samtools.get('profile', config['profile']) != 'conda')
+        bwa['environment_file'] = str(combined if mixed else pure)
 
 
 def records(config):

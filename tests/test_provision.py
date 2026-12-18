@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from engine.config import load_config
 from engine.environments import inspect
-from engine.provision import cache_root, conda_environment, conda_prefix, lock, run_command
+from engine.provision import apply_package_versions, cache_root, conda_environment, conda_prefix, lock, run_command
 from engine.scientific.tbdb import COMMIT, prepare, validate_database
 from engine.scientific.verify_tbdb import verify
 
@@ -33,6 +33,10 @@ import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 prefix = Path(args[args.index('--prefix') + 1])
+if os.environ.get('RECORD_PIN_POLICY'):
+    Path(os.environ['RECORD_PIN_POLICY']).write_text(json.dumps({
+        'pins': os.environ.get('CONDA_PINNED_PACKAGES'),
+        'spec': Path(args[args.index('--file')+1]).read_text()}))
 with open(os.environ['FAKE_CONDA_RECORD'], 'a') as f: f.write(str(prefix)+'\\n')
 (prefix / 'conda-meta').mkdir(parents=True)
 (prefix / 'conda-meta/history').write_text('created')
@@ -67,6 +71,40 @@ if os.environ.get('FAKE_CONDA_FAIL'): sys.exit(7)
         self.assertNotEqual(changed, prefix)
         self.assertTrue(prefix.is_dir())
         self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+
+    def test_package_policy_reaches_solver_and_checks_external_prefix(self):
+        unpinned, _ = self.ensure(create=True)
+        record = self.root / 'policy.json'
+        self.config['tools']['versions'] = {'python': 'wrong', 'samtools': '1.23.1'}
+        self.config['tools']['environment_versions'] = {'python': {'python': 'test'}}
+        with patch.dict(os.environ, {'RECORD_PIN_POLICY': str(record)}):
+            prefix, _ = self.ensure(create=True)
+        self.assertNotEqual(prefix, unpinned)
+        self.assertEqual(self.ensure()[0], prefix)
+        data = json.loads(record.read_text())
+        self.assertIn('python==test', data['pins'])
+        self.assertIn('samtools==1.23.1', data['pins'])
+        self.assertIn('python==test', data['spec'])
+        self.assertNotIn('samtools', data['spec'])  # No forced installation into unrelated envs.
+        self.definition['conda_prefix'] = str(prefix)
+        (prefix/'conda-meta/samtools.json').write_text('{"name":"samtools","version":"1.22.1"}')
+        with self.assertRaisesRegex(ValueError, 'samtools=1.22.1'):
+            self.ensure()
+        (prefix/'conda-meta/samtools.json').unlink()
+        (prefix/'conda-meta/python.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'python=отсутствует'):
+            self.ensure()
+
+    def test_pins_preserve_a_matching_build_and_separate_host_constraints(self):
+        for op in ('=', '=='):
+            spec = {'dependencies': ['bioconda::tool' + op + '1.2=build5', 'lib>=1.2,<2']}
+            self.assertEqual(apply_package_versions(spec, {'tool':'1.2', 'lib':'1.3'}), {'lib', 'tool'})
+            self.assertEqual(spec['dependencies'], ['bioconda::tool==1.2=build5', 'lib==1.3'])
+        with patch.dict(os.environ, {'CONDA_PINNED_PACKAGES': 'dep==1'}):
+            first, _ = self.ensure(create=True)
+        with patch.dict(os.environ, {'CONDA_PINNED_PACKAGES': 'dep==2'}):
+            second, _ = self.ensure(create=True)
+        self.assertNotEqual(first, second)
 
     def test_exactly_two_failed_attempts_and_no_ready_receipt(self):
         with patch.dict(os.environ, {'FAKE_CONDA_FAIL':'1'}):

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..config import ConfigError, ROOT
 from ..model import GOOD, Task
+from ..tool_settings import ADAPTER_PROGRAM, arguments
 from .catalog import PROGRAMS
 from .inputs import records
 
@@ -45,6 +46,9 @@ def build(config):
                     scope='item' if item in items else 'cohort', join=join,
                     condition=condition, external=[p[k] for k in assets if p[k]],
                     max_forks=2 if op == 'kraken' else 6 if gib == 8 else 12, **extra)
+        program = ADAPTER_PROGRAM.get(op)
+        if program:
+            spec['tool_args'] = arguments(program, config['tools']['options'].get(program, {}))
         if op == 'sra_prefetch':
             spec['network'] = True
         if op == 'sra_settings':
@@ -105,7 +109,10 @@ def build(config):
             metrics.append(add('spotyping', item, [final, gate], condition=(gate.key, 'passed')))
             depth = add('mosdepth', item, [dedup, fai, gate], condition=(gate.key, 'passed'), assets=('reference',))
             metrics.append(add('rd', item, [depth], assets=('rd_db',)))
-            metrics.append(add('profiler', item, [dedup, gate], condition=(gate.key, 'passed')))
+            prof_input = dedup
+            if config['environments']['profiler'].get('profile', config['profile']) == 'conda':
+                prof_input = add('profiler_bam', item, [dedup, gate], condition=(gate.key, 'passed'))
+            metrics.append(add('profiler', item, [prof_input, gate], condition=(gate.key, 'passed')))
             metrics.append(add('ismapper', item, [final, gate], condition=(gate.key, 'passed'),
                                assets=('is6110', 'gbk'), paired_only=True))
             if p['kraken2_db'] and not p['skip_kraken']:

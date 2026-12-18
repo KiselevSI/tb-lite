@@ -72,7 +72,7 @@ def _keys(data, template, prefix=""):
     for key, value in data.items():
         if key not in template:
             raise ConfigError(f"Неизвестная настройка: {prefix}{key}")
-        if isinstance(template[key], dict) and key not in ("settings", "environments") and prefix + key != 'pipeline.resources':
+        if isinstance(template[key], dict) and key not in ("settings", "environments") and prefix + key not in ('pipeline.resources', 'tools.versions', 'tools.environment_versions', 'tools.options'):
             if not isinstance(value, dict):
                 raise ConfigError(f"{prefix}{key}: ожидается mapping")
             _keys(value, template[key], f"{prefix}{key}.")
@@ -127,6 +127,8 @@ def validate(config):
             raise ConfigError(f"Некорректное окружение {name}")
         if any(v is not None and not isinstance(v, str) for v in env.values()):
             raise ConfigError(f"{name}: значения окружения должны быть строками")
+    from . import tool_settings
+    tool_settings.validate(config)
     return config
 
 

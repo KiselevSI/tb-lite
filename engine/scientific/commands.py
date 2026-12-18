@@ -148,6 +148,14 @@ class Script:
             self.link(str(vcf) + '.tbi', vcf.name + '.tbi')
         return vcf.name
 
+    def samtools_sorter(self):
+        peer = self.environment.get('sort_environment')
+        if not peer:
+            return 'samtools'
+        prefix = Path(peer['conda_prefix'])
+        return (f'env CONDA_PREFIX={q(prefix)} PATH={q(prefix / "bin")}:"$PATH" '
+                f'{q(prefix / "bin/samtools")}')
+
     def version(self):
         env = self.task.module['environment']
         if env == 'picard':
@@ -159,7 +167,10 @@ class Script:
         else:
             probe = VERSIONS.get(env)
         probes = [probe] if probe else []
-        if env in ('bwa', 'profiler'):
+        if self.task.module['adapter'] == 'mapping':
+            tool = self.samtools_sorter()
+            probes.append(('samtools', VERSIONS['samtools'][1].replace('samtools --version', tool + ' --version', 1)))
+        if env == 'profiler' and not dependencies(self.task, self.tasks, 'profiler_bam'):
             probes.append(VERSIONS['samtools'])
         if env == 'kraken':
             probes.append(VERSIONS['sra_dump'])
@@ -226,7 +237,7 @@ def build_script(b):
         args = ['fastp', '--in1', reads[0], '--out1', f'{s}_R1.fastp.fastq.gz' if len(reads) == 2 else f'{s}.fastp.fastq.gz']
         if len(reads) == 2:
             args += ['--in2', reads[1], '--out2', f'{s}_R2.fastp.fastq.gz', '--detect_adapter_for_pe']
-        b.cmd(*args, '--thread', n, '--json', f'{s}.fastp.json', '--html', f'{s}.fastp.html', '--trim_poly_g')
+        b.cmd(*args, '--thread', n, '--json', f'{s}.fastp.json', '--html', f'{s}.fastp.html', *task.module['tool_args'])
         b.required(f'{s}.fastp.json')
         b.collect('*.fastq.gz', 'products')
         b.collect(q(s + '.fastp.json'), f'public/fastp/{s}')
@@ -261,8 +272,8 @@ def build_script(b):
         index = dep(task, tasks, 'reference_index')
         prefix = str(Path(index.artifacts['data']['path']) / 'bwa' / Path(p['reference']).stem)
         rg = f'@RG\\tID:{s}\\tSM:{s}\\tLB:{s}\\tPL:ILLUMINA'
-        b.raw(' '.join(map(q, ['bwa', 'mem', '-M', '-R', rg, '-t', n, prefix, *reads_for(task, tasks)])) +
-              ' | ' + ' '.join(map(q, ['samtools', 'sort', '--threads', n, '-o', f'{s}.bam', '-'])))
+        b.raw(' '.join(map(q, ['bwa', 'mem', *task.module['tool_args'], '-R', rg, '-t', n, prefix, *reads_for(task, tasks)])) +
+              ' | ' + b.samtools_sorter() + ' ' + ' '.join(map(q, ['sort', '--threads', n, '-o', f'{s}.bam', '-'])))
         b.collect(q(s + '.bam'), 'products')
     elif op == 'dedup':
         bam, ref = b.bam(), b.reference()
@@ -295,7 +306,7 @@ def build_script(b):
         b.collect(q(name), dest)
     elif op in ('freebayes', 'vcf_index', 'norm', 'view', 'variant_stats', 'count', 'prepare_vcf', 'rename_chromosome', 'snpeff'):
         variant_script(b)
-    elif op in ('tblg', 'spotyping', 'mosdepth', 'rd', 'profiler', 'ismapper'):
+    elif op in ('tblg', 'spotyping', 'mosdepth', 'rd', 'profiler_bam', 'profiler', 'ismapper'):
         genotype_script(b)
     elif op in ('kraken', 'bracken', 'unclassified', 'combine_bracken'):
         kraken_script(b)
@@ -330,8 +341,7 @@ def variant_script(b):
     op = task.module['adapter']
     if op == 'freebayes':
         bam, ref = b.bam(), b.reference()
-        b.cmd('freebayes', '-f', ref, '--ploidy', 1, '--min-mapping-quality', 20, '--min-base-quality', 20,
-              '--min-coverage', 10, '--min-alternate-fraction', 0.80, '--max-complex-gap', 3,
+        b.cmd('freebayes', '-f', ref, *task.module['tool_args'],
               bam, stdout=f'{s}.freebayes.vcf')
         b.cmd('bgzip', f'{s}.freebayes.vcf')
         b.collect(q(s + '.freebayes.vcf.gz'), 'products')
@@ -349,7 +359,7 @@ def variant_script(b):
         b.collect(q(name) + '*', 'products')
     elif op == 'view':
         source, name = b.vcf('norm'), f'{s}.vcf.gz'
-        b.cmd('bcftools', 'view', '--output', name, '-Oz', '-i', 'QUAL>=10 && INFO/DP>=10', '--write-index=tbi', '--threads', n, source)
+        b.cmd('bcftools', 'view', '--output', name, '-Oz', *task.module['tool_args'], '--write-index=tbi', '--threads', n, source)
         b.required(name, name + '.tbi')
         b.collect(q(name) + '*', f'public/vcf/{s}')
     elif op == 'variant_stats':
@@ -422,11 +432,20 @@ def genotype_script(b):
         b.required(name, name + '.errors.tsv')
         b.raw(f'if (( $(wc -l < {q(name + ".errors.tsv")}) > 1 )); then cat {q(name + ".errors.tsv")} >&2; exit 1; fi')
         b.collect(q(name) + ' ' + q(name + '.errors.tsv'), f'public/rd/{s}')
-    elif op == 'profiler':
-        bam = b.bam()
+    elif op in ('profiler_bam', 'profiler'):
         name = s + '.dedup.chromosome.bam'
-        b.raw(f"samtools view -H {q(bam)} | sed 's/SN:NC_000962\\.3/SN:Chromosome/' | samtools reheader - {q(bam)} > {q(name)}")
-        b.cmd('samtools', 'index', name)
+        if dependencies(task, tasks, 'profiler_bam'):
+            source = dep(task, tasks, 'profiler_bam')
+            b.link(one(source, '*.bam'), name)
+            b.link(one(source, '*.bam.bai'), name + '.bai')
+        else:
+            bam = b.bam()
+            b.raw(f"samtools view -H {q(bam)} | sed 's/SN:NC_000962\\.3/SN:Chromosome/' | samtools reheader - {q(bam)} > {q(name)}")
+            b.cmd('samtools', 'index', name)
+        if op == 'profiler_bam':
+            b.required(name, name + '.bai')
+            b.collect(q(name) + ' ' + q(name + '.bai'), 'products')
+            return
         database = b.environment['tbdb']
         b.cmd('tb-profiler', 'profile', '--threads', n, '--bam', name, '--prefix', s, '--txt', '--call_whole_genome',
               *(['--external_db', database['path']] if database.get('path') else []))
@@ -452,11 +471,11 @@ def kraken_script(b):
         reads = reads_for(task, tasks)
         b.cmd('kraken2', '--db', database, '--threads', n, '--report', s + '.kraken2.report.txt',
               '--gzip-compressed', '--output', '/dev/null', *(['--paired'] if len(reads) == 2 else []),
-              '--confidence', 0.05, '--use-names', *reads)
+              *task.module['tool_args'], *reads)
         b.collect(q(s + '.kraken2.report.txt'), f'public/kraken2/kraken2/{label}/{s}')
     elif op == 'bracken':
         source = one(dep(task, tasks, 'kraken'), '*.kraken2.report.txt')
-        b.cmd('bracken', '-r', 50, '-l', 'S', '-t', 1, '-d', database, '-i', source,
+        b.cmd('bracken', *task.module['tool_args'], '-d', database, '-i', source,
               '-o', s + '.tsv', '-w', s + '.kraken2.report_bracken.txt')
         b.required(s + '.tsv', s + '.kraken2.report_bracken.txt')
         b.collect(q(s + '.tsv') + ' ' + q(s + '.kraken2.report_bracken.txt'), dest)

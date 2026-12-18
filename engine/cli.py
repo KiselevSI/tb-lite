@@ -23,6 +23,7 @@ def parser():
         epilog='Отчёты: ./tb-lite.sh --reports-only --help. --profile задаёт среду; --machine-profile задаёт бюджет машины.')
     for flag in ('input', 'outdir', 'config'):
         p.add_argument('--' + flag)
+    p.add_argument('--tools-config', metavar='YAML', help='Отдельные options, versions и environment_versions научных программ')
     p.add_argument('--workflow', choices=('wgs', 'annotation', 'matrix', 'reports', 'snp-db', 'demo', 'custom'))
     p.add_argument('--input-mode', '--input_mode', choices=('fastq', 'sra'))
     p.add_argument('--input-dir', '--input_dir')
@@ -89,6 +90,8 @@ def configuration(args):
     if args.snp_matrix and args.skip_snp_matrix:
         raise ConfigError('--snp-matrix и --skip-snp-matrix несовместимы')
     overrides = {}
+    if args.tools_config:
+        overrides['tools'] = read_yaml(args.tools_config)
     mapping = {'max_cpus': ('resources', 'max_cpus'), 'max_memory': ('resources', 'max_memory'),
                'max_jobs': ('resources', 'max_jobs'), 'min_free_disk': ('storage', 'min_free_disk'),
                'keep_temp': ('storage', 'keep_temp'), 'error_strategy': ('errors', 'strategy'),

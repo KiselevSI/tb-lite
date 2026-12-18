@@ -6,6 +6,10 @@ conda:
   cache_dir: null
   executable: conda
   timeout: 3600
+tools:
+  versions: {}
+  environment_versions: {}
+  options: {}
 machine_profile: local
 input: null
 outdir: null

@@ -20,6 +20,16 @@ def probe(argv, env=None):
 
 def inspect(config, specs, *, create=False, progress=None):
     result = {}
+    specs = list(specs)
+
+    def conda(name):
+        return config['environments'][name].get('profile', config['profile']) == 'conda'
+
+    has_bwa = any(s.get('adapter') and s['environment'] == 'bwa' and s['enabled'] for s in specs)
+    bwa_conda = has_bwa and conda('bwa') and conda('samtools')
+    streamed_sort = bwa_conda and any(s.get('adapter') == 'mapping' and s['enabled'] for s in specs)
+    if streamed_sort and not any(s['environment'] == 'samtools' and s['enabled'] for s in specs):
+        specs.append({'environment': 'samtools', 'adapter': 'samtools_stats', 'enabled': True})
     for spec in specs:
         name = spec['environment']
         if name in result or not spec['enabled'] or (spec.get('report') and config['reports']['skip']):
@@ -73,10 +83,14 @@ def inspect(config, specs, *, create=False, progress=None):
             path = str(ROOT / 'bin') + ':' + path
             environment['PATH'] = path
             info['executables'] = {}
-            for tool in TOOLS.get(name, ()):
-                executable = shutil.which(tool, path=path)
+            tools = ('bwa',) if name == 'bwa' and bwa_conda else TOOLS.get(name, ())
+            # Reject incomplete Conda prefixes even if a different host binary is on PATH.
+            lookup = (str(ROOT / 'bin') + os.pathsep + str(Path(info['conda_prefix']) / 'bin')
+                      if profile == 'conda' else path)
+            for tool in tools:
+                executable = shutil.which(tool, path=lookup)
                 if tool == 'SnpSift' and not executable:
-                    executable = shutil.which('snpSift', path=path)
+                    executable = shutil.which('snpSift', path=lookup)
                 if not executable:
                     raise ValueError(f'{name}: необходимая программа не найдена: {tool}')
                 info['executables'][tool] = dict(path=executable, sha256=digest(Path(executable).resolve()))
@@ -116,6 +130,14 @@ def inspect(config, specs, *, create=False, progress=None):
             from .provision import conda_environment
             environment = conda_environment(info['conda_prefix'], environment)
         info.setdefault('tools', {})[spec['name']] = probe(command, environment)
+    if streamed_sort:
+        # Keep the second executable, package inventory and prefix in the
+        # mapping fingerprint (also covers resume and batch checkpoints).
+        peer = result['samtools']
+        executable = Path(peer['conda_prefix']) / 'bin/samtools'
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError(f'В выбранном префиксе нет исполняемого SAMtools: {executable}')
+        result['bwa']['sort_environment'] = peer
     if 'profiler' in result and config['workflow'] not in ('demo', 'custom'):
         from .scientific.tbdb import prepare
         result['profiler']['tbdb'] = prepare(config, result['profiler'], create=create, progress=progress)

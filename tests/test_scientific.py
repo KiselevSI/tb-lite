@@ -86,6 +86,52 @@ class ScientificGraphTests(ScientificFixture):
         self.assertEqual(programs['sra_settings']['running'], 1)
         self.assertEqual(programs['sra_prefetch']['total'], 2)
 
+    def test_tools_config_freebayes_argv_and_resume(self):
+        from engine.cli import configuration, parser
+        from engine.scientific.commands import Script, variant_script
+        import shlex
+        base = self.root / 'base.yaml'
+        base.write_text(yaml.safe_dump(self.options))
+        extra = self.root / 'tools.yaml'
+        extra.write_text('options:\n  freebayes:\n    --min-base-quality: 26\n'
+                         '    --max-complex-gap: null\n    --min-alternate-count: 3\n')
+        config = configuration(parser().parse_args(['--config', str(base), '--tools-config', str(extra)]))
+        tasks = plan(config)
+        t = tasks['freebayes:A']
+        b = Script(t, config, tasks)
+        b.bam = lambda: 'a path/sample.bam'
+        b.reference = lambda: 'ref.fa'
+        variant_script(b)
+        cmd = shlex.split(next(line for line in b.lines if line.startswith('freebayes ')))
+        self.assertEqual(cmd, ['freebayes', '-f', 'ref.fa', '--ploidy', '1',
+            '--min-mapping-quality', '20', '--min-base-quality', '26', '--min-coverage', '10',
+            '--min-alternate-fraction', '0.8', '--min-alternate-count', '3', 'a path/sample.bam',
+            '>', 'A.freebayes.vcf'])
+        restored = plan(load_config(saved=config))
+        self.assertEqual(restored[t.key].module['tool_args'], t.module['tool_args'])
+        plain = plan(self.config())
+        self.assertEqual(plain['mapping:A'].module, tasks['mapping:A'].module)
+        self.assertIn('--max-complex-gap', plain[t.key].module['tool_args'])
+        for bad in ({'--bam': 'other.bam'}, {'--min-base-quality': '20; true'}, {'--ploidy': False}):
+            with self.assertRaises(ValueError):
+                self.config(tools={'options': {'freebayes': bad}})
+
+    def test_conda_prefix_owns_bwa_and_resume_reselects_builtin_recipe(self):
+        from engine.environments import inspect
+        mixed = self.config(profile='conda', environments={'samtools': {'profile': 'local'}})
+        self.assertTrue(mixed['environments']['bwa']['environment_file'].endswith('/combined.yaml'))
+        pure = load_config(saved=mixed, overrides={'environments': {'samtools': {'profile': 'conda'}}})
+        definition = pure['environments']['bwa']
+        self.assertTrue(definition['environment_file'].endswith('/bwa/environment.yaml'))
+        definition['conda_prefix'] = str(self.root / 'missing-bwa')
+        (Path(definition['conda_prefix']) / 'conda-meta').mkdir(parents=True)
+        host = self.root / 'bwa'
+        host.write_text('#!/bin/sh\nexit 0\n')
+        host.chmod(0o755)
+        with patch.dict(os.environ, PATH=str(self.root) + ':' + os.environ['PATH']):
+            with self.assertRaisesRegex(ValueError, 'не найдена: bwa'):
+                inspect(pure, [plan(pure)['reference_index:cohort'].module])
+
     def test_batching_is_opt_in_and_saved_configuration_is_preserved(self):
         plain = self.config()
         self.assertEqual(plain['pipeline']['batch_size'], 0)
@@ -480,6 +526,50 @@ sys.exit(main())
         argv = [sys.executable, '-c', driver, '--config', str(configuration)]
         environment = dict(os.environ, FAKE_TOOLS=str(fakebin), PATH=str(fakebin) + ':' + str(Path(sys.executable).parent) + ':' + os.environ['PATH'])
         return argv, environment
+
+    def test_conda_alignment_pipe_and_separate_profiler_preparation(self):
+        import shlex
+        import sqlite3
+        from contextlib import closing
+        self.csv.write_text(f'sample,fastq_1\nA,{self.fq}\n')
+        options = copy.deepcopy(self.options)
+        options['reports'] = {'skip': True}
+        options['pipeline'].update(skip_multiqc=True, skip_snp_db=True)
+        prefixes = {name: self.root / ('prefix ' + name) for name in ('bwa', 'samtools', 'profiler')}
+        options['environments'] = {name: {'profile': 'conda', 'conda_prefix': str(path)}
+                                   for name, path in prefixes.items()}
+        argv, env = self.external_tools(options)
+        fake = Path(env['FAKE_TOOLS'])
+        for name, exe in [('bwa', 'bwa'), ('samtools', 'samtools'), ('profiler', 'tb-profiler')]:
+            prefix = prefixes[name]
+            (prefix/'conda-meta').mkdir(parents=True)
+            (prefix/'bin').mkdir()
+            (prefix/'bin'/exe).symlink_to(fake/exe)
+            (prefix/'bin/python').symlink_to(sys.executable)
+        (prefixes['profiler']/'bin/samtools').symlink_to(fake/'samtools')
+        # Capture sort execution even though the fixture prepends a conflicting tool to PATH.
+        sorter = prefixes['samtools']/'bin/samtools'
+        sorter.unlink()
+        observed = self.root/'sort-prefix'
+        sorter.write_text('#!/bin/bash\nif [[ "$1" == sort ]]; then echo "$CONDA_PREFIX" > '
+                          + shlex.quote(str(observed)) + '; fi\nexec ' + shlex.quote(str(fake/'samtools')) + ' "$@"\n')
+        sorter.chmod(0o755)
+        out = Path(options['outdir'])
+        command = subprocess.run(argv, cwd=ROOT, env=env, text=True, capture_output=True, timeout=120)
+        self.assertEqual(command.returncode, 0, command.stderr)
+        self.assertEqual(observed.read_text().strip(), str(prefixes['samtools']))
+        with closing(sqlite3.connect(out/'.tb-lite/state.sqlite')) as db:
+            meta = db.execute("SELECT status, artifacts FROM tasks WHERE key='profiler_bam:A'").fetchone()
+            self.assertEqual(meta[0], 'success')
+            products = Path(json.loads(meta[1])['data']['path'])
+            self.assertEqual({p.name for p in products.iterdir()}, {'A.dedup.chromosome.bam', 'A.dedup.chromosome.bam.bai'})
+        self.assertTrue((out/'tb-profiler/drug-resist/A/results/A.results.json').is_file())
+        resumed = subprocess.run(argv + ['--resume','--outdir',str(out)], cwd=ROOT, env=env,
+                                 text=True, capture_output=True, timeout=120)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        run_id = json.loads((out/'.tb-lite/run.json').read_text())['id']
+        with closing(sqlite3.connect(out/'.tb-lite/state.sqlite')) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM attempts WHERE run=?', (run_id,)).fetchone()[0], 0)
 
     def vcf_input(self, cases):
         paths = []
