@@ -1,0 +1,840 @@
+{
+  "date": "2026-12-18",
+  "platform": "linux-64",
+  "envs": {
+    "ann_table": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.12.16",
+        "htslib": "1.24",
+        "setuptools": "84.2.1",
+        "numpy": "2.5.5",
+        "bcftools": "1.23.1",
+        "openjdk": "27.0.1.1",
+        "pandas": "3.1.2",
+        "pip": "26.3.1",
+        "snpsift": "5.4.0c"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.12.16",
+        "htslib": "1.23",
+        "setuptools": "84.2.1",
+        "numpy": "2.5.5",
+        "bcftools": "1.23.1",
+        "openjdk": "27.0.1.1",
+        "pandas": "3.1.2",
+        "pip": "26.3.1",
+        "snpsift": "5.4.0c"
+      }
+    },
+    "bbmap": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.25",
+        "samtools": "1.25",
+        "openjdk": "27.0.1.1",
+        "bbmap": "39.18"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.23",
+        "samtools": "1.23",
+        "openjdk": "27.0.1.1",
+        "bbmap": "39.18"
+      }
+    },
+    "bcftools": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.23.1",
+        "bcftools": "1.23.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.23",
+        "bcftools": "1.23.1"
+      }
+    },
+    "bracken": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.15.3",
+        "gawk": "5.4.2",
+        "pip": "26.3.1",
+        "curl": "7.88.1",
+        "blast": "2.17.0",
+        "kraken2": "2.17.2",
+        "bracken": "3.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.15.3",
+        "gawk": "5.4.2",
+        "pip": "26.3.1",
+        "curl": "7.88.1",
+        "blast": "2.17.0",
+        "kraken2": "2.17.2",
+        "bracken": "3.1"
+      }
+    },
+    "bwa": {
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "bwa": "0.7.19",
+        "grep": "3.12",
+        "gawk": "5.4.2"
+      }
+    },
+    "fastp": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "fastp": "1.1.0",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "fastp": "1.1.0",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2"
+      }
+    },
+    "fastqc": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "openjdk": "27.0.1.1",
+        "fastqc": "0.12.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "openjdk": "27.0.1.1",
+        "fastqc": "0.12.1"
+      }
+    },
+    "freebayes": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.15.3",
+        "htslib": "1.23.1",
+        "pip": "26.3.1",
+        "samtools": "1.23.1",
+        "freebayes": "1.3.10"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.15.3",
+        "htslib": "1.23",
+        "pip": "26.3.1",
+        "samtools": "1.23",
+        "freebayes": "1.3.10"
+      }
+    },
+    "ismapper": {
+      "base": {
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "libzlib": "1.2.13",
+        "bash": "5.3",
+        "bwa": "0.7.18",
+        "zlib": "1.2.13",
+        "bedtools": "2.31.1",
+        "gawk": "5.4.2",
+        "grep": "3.11",
+        "curl": "7.87.0",
+        "python": "3.9.6",
+        "numpy": "2.0.2",
+        "samtools": "1.5",
+        "biopython": "1.85",
+        "blast": "2.16.0",
+        "setuptools": "49.6.0",
+        "ismapper": "2.0.2",
+        "pip": "25.2"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bedtools": "2.31.1",
+        "bash": "5.3",
+        "bwa": "0.7.19",
+        "grep": "3.12",
+        "python": "3.9.23",
+        "gawk": "5.4.2",
+        "curl": "8.21.0",
+        "htslib": "1.23",
+        "setuptools": "49.6.0",
+        "numpy": "2.0.2",
+        "pip": "25.2",
+        "samtools": "1.23",
+        "biopython": "1.85",
+        "blast": "2.17.0",
+        "ismapper": "2.0.2"
+      }
+    },
+    "kraken": {
+      "base": {
+        "libzlib": "1.3.2",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "coreutils": "9.5",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.15.3",
+        "gawk": "5.4.2",
+        "pip": "26.3.1",
+        "curl": "7.88.1",
+        "blast": "2.17.0",
+        "kraken2": "2.1.6"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "coreutils": "9.5",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.15.3",
+        "gawk": "5.4.2",
+        "pip": "26.3.1",
+        "curl": "7.88.1",
+        "blast": "2.17.0",
+        "kraken2": "2.1.6"
+      }
+    },
+    "mosdepth": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.22.1",
+        "mosdepth": "0.3.11"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.23",
+        "mosdepth": "0.3.11"
+      }
+    },
+    "multiqc": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.15.3",
+        "gawk": "5.4.2",
+        "pip": "26.3.1",
+        "numpy": "2.5.5",
+        "multiqc": "1.33"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.15.3",
+        "gawk": "5.4.2",
+        "pip": "26.3.1",
+        "numpy": "2.5.5",
+        "multiqc": "1.33"
+      }
+    },
+    "picard": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.24.0",
+        "openjdk": "27.0.1.1",
+        "picard": "3.4.0"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.24.0",
+        "openjdk": "27.0.1.1",
+        "picard": "3.4.0"
+      }
+    },
+    "profiler": {
+      "base": {
+        "libzlib": "1.3.2",
+        "zlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bedtools": "2.31.1",
+        "bash": "5.3",
+        "bwa": "0.7.19",
+        "grep": "3.12",
+        "python": "3.10.22",
+        "gawk": "5.4.2",
+        "setuptools": "84.0.0",
+        "htslib": "1.23",
+        "numpy": "2.2.6",
+        "pip": "26.2.1",
+        "pysam": "0.23.3",
+        "bcftools": "1.23.1",
+        "openjdk": "25.0.1",
+        "pandas": "2.3.3",
+        "samtools": "1.23",
+        "snpeff": "5.2",
+        "freebayes": "1.3.6",
+        "pathogen-profiler": "5.1.0",
+        "tb-profiler": "6.6.6"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "zlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bedtools": "2.31.1",
+        "bash": "5.3",
+        "bwa": "0.7.19",
+        "grep": "3.12",
+        "python": "3.10.22",
+        "gawk": "5.4.2",
+        "setuptools": "84.0.0",
+        "htslib": "1.23",
+        "numpy": "2.2.6",
+        "pip": "26.2.1",
+        "pysam": "0.23.3",
+        "bcftools": "1.23.1",
+        "openjdk": "25.0.1",
+        "pandas": "2.3.3",
+        "samtools": "1.23",
+        "snpeff": "5.2",
+        "freebayes": "1.3.6",
+        "pathogen-profiler": "5.1.0",
+        "tb-profiler": "6.6.6"
+      }
+    },
+    "python": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.12.16",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "pip": "26.3.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.12.16",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "pip": "26.3.1"
+      }
+    },
+    "rd": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.11.18",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "pip": "26.3.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.11.18",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "pip": "26.3.1"
+      }
+    },
+    "reports": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.12.16",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "xlsxwriter": "3.2.9",
+        "openpyxl": "3.1.5",
+        "numpy": "2.5.5",
+        "pip": "26.3.1",
+        "biopython": "1.88",
+        "pandas": "3.1.2"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.12.16",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "xlsxwriter": "3.2.9",
+        "openpyxl": "3.1.5",
+        "numpy": "2.5.5",
+        "pip": "26.3.1",
+        "biopython": "1.88",
+        "pandas": "3.1.2"
+      }
+    },
+    "samtools": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.23.1",
+        "samtools": "1.23.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "htslib": "1.23",
+        "samtools": "1.23"
+      }
+    },
+    "shell": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2"
+      }
+    },
+    "snpeff": {
+      "base": {
+        "libzlib": "1.3.2",
+        "zlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.15.3",
+        "pip": "26.3.1",
+        "openjdk": "27.0.1.1",
+        "snpeff": "5.4.0c"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "zlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.15.3",
+        "pip": "26.3.1",
+        "openjdk": "27.0.1.1",
+        "snpeff": "5.4.0c"
+      }
+    },
+    "spotyping": {
+      "base": {
+        "libzlib": "1.3.2",
+        "python": "1.6",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.24.0",
+        "blast": "2.17.0",
+        "spotyping": "2.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "python": "1.6",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.24.0",
+        "blast": "2.17.0",
+        "spotyping": "2.1"
+      }
+    },
+    "sra": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.14.1",
+        "sra-tools": "3.2.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.14.1",
+        "sra-tools": "3.2.1"
+      }
+    },
+    "sra_dump": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.24.0",
+        "sra-tools": "3.2.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "pigz": "2.8",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "curl": "8.24.0",
+        "sra-tools": "3.2.1"
+      }
+    },
+    "tblg": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.11.18",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "numpy": "1.26.4",
+        "pip": "26.3.1",
+        "pandas": "1.5.3"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "python": "3.11.18",
+        "gawk": "5.4.2",
+        "setuptools": "84.2.1",
+        "numpy": "1.26.4",
+        "pip": "26.3.1",
+        "pandas": "1.5.3"
+      }
+    },
+    "tbmix": {
+      "base": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.12.16",
+        "pysam": "0.24.1",
+        "setuptools": "84.2.1",
+        "numpy": "2.5.5",
+        "pandas": "2.3.3",
+        "pip": "26.3.1"
+      },
+      "policy": {
+        "libzlib": "1.3.2",
+        "coreutils": "9.12",
+        "gzip": "1.15",
+        "sed": "4.10",
+        "bash": "5.3",
+        "grep": "3.12",
+        "gawk": "5.4.2",
+        "python": "3.12.16",
+        "pysam": "0.24.1",
+        "setuptools": "84.2.1",
+        "numpy": "2.5.5",
+        "pandas": "2.3.3",
+        "pip": "26.3.1"
+      }
+    }
+  },
+  "recipe_sha256": {
+    "ann_table": "c03ee04ae10ec4821df80466a96c52c0cbe1622bf07913084664811990fed551",
+    "bbmap": "0243910ef470d27043a16ca88d8b5e7588d1a49c5e26a8a6ac51f703affc857e",
+    "bcftools": "44d57236aebea5231dee1bbd9786c3e45fabfe884c5f1686843df14afe8b256c",
+    "bracken": "18012034c2194a97471734332ac64e55a2297c7995d5175b5917e64a865e1667",
+    "bwa": "c9990d57d50a02eb775d67b25bd961e92fc566d9c1ffc7bcabafadbdd8bb4581",
+    "fastp": "211537949b198a2b31ae49c37976c6b1e57e1a772b8b99be3ff185a09f6b1fce",
+    "fastqc": "5af0bf03bc107fc9b64a887ddfea25592cc0c5c140370e489305a3f9f4fcd705",
+    "freebayes": "82a4819f68b37f8fef53abb1458dc66e0bc4d409e77d66727c4438fdb1fdec40",
+    "ismapper": "ff7ff63e1101f07e3c62c4aaa091b9dc661ca3869380860848233fb6e0bbeb71",
+    "kraken": "7199a4379f1019c366edb82f047612d9a9980e95dbdb23938e1a5fcee19a49b7",
+    "mosdepth": "d857f01df9f69c897c5317ce077d6d6cee1e5da4cba1c436ea05af0731c99b9d",
+    "multiqc": "b3744bc9c427cefb309b2df05da5d3d3b42eb390da5af9e36e365050ed39387a",
+    "picard": "c7901ffcdb0e14b52729b5f3b7b540cfe239f8668a0cdb5e52abc7cc5edb8792",
+    "profiler": "36f3cf7ea57587f926f9018cd5bb73183f9836366484e4b981cf02d4ae3495a5",
+    "python": "a07b98131e7ec47fd867203fa3412100083be6528293e716706d87cf8e78e3ac",
+    "rd": "1b05b1bc8ec96579a17104cb13bf0cc6ff313cbe0ae24de768249d8eb2fba37a",
+    "reports": "fad15d2e92b706138cc88136aeca188bbc6065491a8b39319d5fe9ce81d5775d",
+    "samtools": "8c0f2e5b27ac243b53fdf2b938dc2762de2aa474957de79771a562078383c027",
+    "shell": "18e746bad1c3f64cc8e0910dfcf047c9f17cec423a1bff7e7df5f5e0d1623d81",
+    "snpeff": "20f5ffff39cf8aefa98505acaf210f0553c432df9a879b3822c562fe9a972012",
+    "spotyping": "74fc5189c15b9bd5776e1e07fd8f15bae7c7f2132436651d312bf8d8d8a35407",
+    "sra": "6fda4747e6b45fb92c3c67ca3f99aba096265c12d53eeb1026e8946df21c1d21",
+    "sra_dump": "c2269b5c1cda3804e569cff5b229ea20f58e4493f50365982353532f15b87e60",
+    "tblg": "c3e03b836108b6c9084427fc68266741bff9708148ac3f77077ea74e4361c469",
+    "tbmix": "837ec393191a6cfc76c79e831a70b25a99a50e5085c074ffb502084b383917d8"
+  },
+  "policy": {
+    "versions": {
+      "samtools": "1.23",
+      "htslib": "1.23"
+    },
+    "environment_versions": {
+      "ismapper": {
+        "python": "3.9.23"
+      }
+    }
+  },
+  "provenance": {
+    "base": ".codex/environment-validation/solves/<env>.json (для нового чистого bwa базовый снимок отсутствует)",
+    "policy": ".codex/tool-policy-validation/with-exceptions/<env>.json; для bwa — bwa-environment.json; для ismapper — ismapper-py39/ismapper.json; для mosdepth — minimum-exceptions/mosdepth.json. Все три пути относятся к .codex/tool-policy-validation/.",
+    "legacy_observed": "temp_test_tblite/results/versions.txt · прежний WGS, без привязки записи к модулю"
+  },
+  "legacy_observed": {
+    "nextflow": [
+      "25.10.4"
+    ],
+    "spotyping": [
+      "2.1"
+    ],
+    "tb-lite": [
+      "2.0.0"
+    ],
+    "bbmap": [
+      "39.18"
+    ],
+    "bcftools": [
+      "1.23.1"
+    ],
+    "bwa": [
+      "0.7.19-r1273"
+    ],
+    "curl": [
+      "8.14.1"
+    ],
+    "fastp": [
+      "1.1.0"
+    ],
+    "fastqc": [
+      "0.12.1"
+    ],
+    "freebayes": [
+      "1.3.10"
+    ],
+    "ismapper": [
+      "2.0"
+    ],
+    "mosdepth": [
+      "0.3.11"
+    ],
+    "picard": [
+      "3.4.0"
+    ],
+    "pigz": [
+      "2.8"
+    ],
+    "rd-scanner": [
+      "2.0"
+    ],
+    "samtools": [
+      "1.22.1",
+      "1.23",
+      "1.23.1"
+    ],
+    "snpeff": [
+      "5.4c"
+    ],
+    "sra-tools": [
+      "3.2.1"
+    ],
+    "tb-mix": [
+      "6"
+    ],
+    "tb-profiler": [
+      "6.6.6"
+    ],
+    "tblg": [
+      "0.1.5"
+    ]
+  }
+}

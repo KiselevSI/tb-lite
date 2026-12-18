@@ -1,0 +1,51 @@
+adapter	title	calls	input	output	kind
+sra_settings	Настройки SRA	vdb-config · prefetch/fasterq-dump (--help при наличии настроек)	Настройки NCBI или новый GUID	user-settings.mkfg → кэш	control
+sra_prefetch	Загрузка архива	prefetch · vdb-validate · при необходимости curl и md5sum	Accession + user-settings.mkfg	*.sra → кэш или sra/<sample>/	multi
+sra_layout	Определение layout	fasterq-dump · проверка числа FASTQ	SRA + настройки	decision.json (SE / PE / причина пропуска) → кэш	single
+sra_dump	Преобразование в FASTQ	fasterq-dump → pigz	SRA + поддерживаемый layout	*.fastq.gz → кэш	multi
+validate_raw	Проверка исходных ридов	control.py · validate	FASTQ из samplesheet или конвертации SRA	reads.json + decision.json → кэш	control
+validate_trimmed	Проверка после fastp	control.py · validate	Очищенные FASTQ	reads.json + decision.json → кэш	control
+validate_final	Проверка после repair	control.py · validate	Исправленные пары или список SE	reads.json + decision.json → кэш	control
+reference_index	Индекс BWA	bwa index	Референс FASTA	Индекс BWA → кэш	single
+reference_fai	Индекс FASTA	samtools faidx	Референс FASTA	*.fai, при наличии *.gzi → кэш	single
+fastp	Очистка ридов	fastp	Валидные исходные FASTQ	Очищенные FASTQ → кэш · fastp/<sample>/*.json	single
+repair	Согласование пар	repair.sh (BBMap) для PE · для SE передаётся список путей	FASTQ после fastp	Исправленные парные FASTQ или reads.json → кэш	single
+fastqc	Контроль качества	FastQC	Подготовленные FASTQ	fastqc/<sample>/*.{html,zip}	single
+mapping	Картирование и сортировка	bwa mem | samtools sort	Подготовленные FASTQ + индекс BWA	Отсортированный BAM → кэш	pipe
+dedup	Маркировка дубликатов	Picard MarkDuplicates	BAM + референс	BAM, BAI, метрики → кэш · BAM/BAI опционально в bam/<sample>/	single
+wgs_metrics	Метрики покрытия	Picard CollectWgsMetrics	BAM + референс	stats/picard/wgs/<sample>/	single
+alignment_metrics	Сводка выравнивания	Picard CollectAlignmentSummaryMetrics	BAM + референс	stats/picard/alignment/<sample>/	single
+samtools_stats	Статистика BAM	samtools stats	BAM + референс	stats/samtools/stats/<sample>/	single
+flagstat	Доля картирования	samtools flagstat	BAM	stats/samtools/flagstat/<sample>/	single
+tbmix	Метрики TB-Mix	tb_mix.py	Выравнивание + референс + таблица уровней	tb-mix/<sample>.mix.tsv	single
+gate	Отбор образцов	control.py · gate	flagstat + метрики покрытия	decision.json → кэш	control
+diagnostics	Причины отбраковки	control.py · diagnostics	Решения валидации, отбора и SRA	Reports/general/*.txt · по батчам также batch_reports/filter/	control
+freebayes	Вызов вариантов	FreeBayes → bgzip (HTSlib)	BAM + референс	*.freebayes.vcf.gz → кэш	multi
+vcf_index	Индексация VCF	bcftools index	Сжатый VCF	VCF + TBI → кэш	single
+norm	Нормализация	bcftools norm	Индексированный VCF + референс	*.norm.vcf.gz + индекс → кэш	single
+view	Фильтрация VCF	bcftools view	Нормализованный VCF	vcf/<sample>/*.vcf.gz + индекс	single
+variant_stats	Статистика вариантов	bcftools stats	Отфильтрованный VCF	stats/bcftools/*.bcftools_stats.txt	single
+count	Число записей VCF	gzip · grep	Отфильтрованный VCF	*.var_count.txt + vcf.json → кэш	control
+prepare_vcf	Подготовка входного VCF	bcftools query, view, reheader, index	Однообразцовый VCF + ID из CSV	Переименованный VCF.gz + TBI → кэш · для matrix также число записей	single
+rename_chromosome	Имена хромосом	bcftools annotate	VCF + таблица переименования	*.renamed_chromosome.vcf.gz + индекс → кэш	single
+snpeff	Аннотация вариантов	SnpEff	VCF + база SnpEff	annotate_vcf/<sample>/ или Reports/snp_matrix/ · VCF, CSV, HTML, genes.txt	single
+tblg	Определение линии	tblg	Отфильтрованный VCF	lineage/<sample>.lg.tsv	single
+spotyping	Сполиготип	SpoTyping.py · awk	Подготовленные FASTQ	spotyping/<sample>/	single
+mosdepth	Глубина покрытия	mosdepth	BAM + референс	stats/mosdepth/<sample>/	single
+rd	Регионы различий	rd_scan.py	Покрытие per-base + интервалы RD	rd/<sample>/*.tsv	single
+profiler_bam	Подготовка BAM для профайлера	samtools view → reheader → index	BAM после маркировки дубликатов	*.dedup.chromosome.bam + .bam.bai → кэш	split
+profiler	Профиль TB-Profiler	tb-profiler profile · verify_tbdb.py	Подготовленные BAM/BAI + база tbdb	tb-profiler/drug-resist/<sample>/{results,vcf}/	internal
+ismapper	Поиск IS6110	ismap · collect_files.py	Парные риды + референс GenBank + IS6110	is6110/<sample>/ · BAM при выборе публикации	internal
+kraken	Классификация ридов	kraken2	Подготовленные FASTQ + база Kraken	kraken2/kraken2/<label>/*.report.txt	single
+bracken	Оценка состава	bracken	Отчёт Kraken + база	kraken2/bracken/<label>/*.tsv	single
+unclassified	Неопределённые риды	add_unclassified.sh	Отчёты Bracken и Kraken	kraken2/bracken/<label>/*add_Unclassified.tsv	single
+combine_bracken	Сводка базы	combine_bracken_outputs.py	Таблицы образцов для одной базы	kraken2/combined/<label>.all_samples.txt	single
+matrix_merge	Объединение VCF	bcftools merge	Индексированные VCF и число записей	Reports/snp_matrix/cohort.merge.vcf.gz + TBI	single
+matrix_view	Сжатие когортной аннотации	bcftools view	Аннотированный когортный VCF	Reports/snp_matrix/cohort.ann.vcf.gz + TBI	single
+matrix_table	Исходная матрица	SnpSift extractFields · bcftools query · awk/paste	Сжатый аннотированный когортный VCF	Reports/snp_matrix/ANNOTATION_TABLE.tsv	multi
+matrix_clean	Итоговая матрица	awk · add_name_strand.py · dedup_ann_columns.py	Исходная матрица + таблица признаков	Reports/snp_matrix/FINAL_ANNOTATION_TABLE.tsv	multi
+shards	Подготовка SNP-шардов	vcf_to_snp_shards.py · verify_shards.py	Аннотированные VCF образцов	snp_db/shards/ · sites, alleles, vcfrows, samples, counts	multi
+snp_finalize	Сборка SNP-таблиц	merge_snp_shards.sh · write_import_snp_sql.py	Готовые шарды	Reports/tb-platform/snp/ · TSV.gz, samples.txt, manifest и SQL	multi
+multiqc	Отчёт MultiQC	MultiQC	QC, метрики и при наличии Kraken	multiqc/ · HTML, каталог данных и графики	single
+source	Реестр входов	control.py · source	Опубликованный outdir (манифест или поиск по путям)	sources.json → кэш	control
+report	Сборка отчёта	report_task.py · batch_report_tasks.py	Списки опубликованных файлов и результаты других отчётов	По ключу отчёта	single
