@@ -259,3 +259,13 @@ Local/Conda резерв не является жёстким лимитом О�
 Исходный `$PWD/.batches` и Nextflow work не используются как новые checkpoints;
 они сохранены для legacy. Корневой `run_batches.sh` удалён; старый launcher
 вызывается явно через `nextflow-legacy.sh batches`. Новый вход — команда `tb-lite.sh`.
+
+
+## Среды отдельных команд
+
+В WGS с Conda команды BWA и SAMtools связаны потоком. Сортировщик берётся из
+того же префикса, что `faidx` и `stats`. После фильтра задача `profiler_bam` в
+среде SAMtools готовит приватные BAM/BAI с именем хромосомы TB-Profiler;
+`profiler` публикует прежние результаты. ISMapper запускается одной командой
+из собственной среды. Политика версий, исключения и поддержанные параметры
+описаны в [tool-settings.md](tool-settings.md).

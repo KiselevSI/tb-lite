@@ -1,0 +1,17 @@
+# Пример для --tools-config. Общие точные версии пакетов Conda.
+versions:
+  samtools: "1.23"
+  htslib: "1.23"
+
+# Старый Python 3.9.6 ISMapper требует несовместимый zlib.
+# Вариант с Python 3.9.23 разрешён solver на linux-64.
+environment_versions:
+  ismapper:
+    python: "3.9.23"
+
+# При необходимости раскомментируйте нужные параметры.
+# options:
+#   freebayes:
+#     --min-base-quality: 25       # вместо исходных 20
+#     --min-alternate-count: 3    # добавить опцию
+#     --max-complex-gap: null     # убрать аргумент
