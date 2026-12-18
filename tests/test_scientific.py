@@ -69,6 +69,23 @@ class ScientificFixture(unittest.TestCase):
 
 
 class ScientificGraphTests(ScientificFixture):
+    def test_sra_shared_setup_does_not_count_as_a_third_sample(self):
+        import time
+        from engine.progress import snapshot
+        from engine.resources import Resources
+        self.csv.write_text('SRR1\nSRR2\nSRR1\n')
+        config = self.config(pipeline=dict(self.options['pipeline'], input_mode='sra'))
+        tasks = plan(config)
+        tasks['sra_settings:cohort'].state = 'running'
+        result = snapshot(tasks, config, Resources(**config['resources']), 'test',
+                          'running', time.monotonic(), [], None)
+        group = next(group for group in result['groups'] if group['label'] == 'SRA')
+        programs = {p['name']: p['counts'] for p in group['programs']}
+        self.assertEqual((result['records']['total'], group['counts']['total']), (2, 2))
+        self.assertEqual(group['state'], 'running')
+        self.assertEqual(programs['sra_settings']['running'], 1)
+        self.assertEqual(programs['sra_prefetch']['total'], 2)
+
     def test_batching_is_opt_in_and_saved_configuration_is_preserved(self):
         plain = self.config()
         self.assertEqual(plain['pipeline']['batch_size'], 0)

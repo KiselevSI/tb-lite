@@ -68,24 +68,27 @@ def snapshot(tasks, config, budget, run, phase, started, events, recovery, actua
     for task in tasks.values():
         if task.module.get('batch'):
             batches.setdefault(task.module['batch'], []).append(task.state)
-        group = groups.setdefault(task.module['group'], {'items': {}, 'programs': {}})
+        group = groups.setdefault(task.module['group'], {'items': {}, 'cohorts': {}, 'programs': {}})
         # A successful single-end sample is not a rejected sample merely because
         # ISMapper is inapplicable. Its program/task counters still show the skip.
         sample_state = ('success' if task.state == 'skipped' and task.module.get('paired_only')
                         and task.reason == 'ISMapper применяется только к paired-end' else task.state)
-        group['items'].setdefault(task.item['id'], []).append(sample_state)
+        item_scope = task.module.get('scope', 'item') == 'item'
+        members = group['items'] if item_scope else group['cohorts']
+        members.setdefault(task.item['id'], []).append(sample_state)
         program = group['programs'].setdefault(task.module['name'], {'label': task.module['label'], 'states': [], 'start': None, 'end': 0})
         program['states'].append(task.state)
         if task.started:
             start = task.first_started or task.started
             program['start'] = min(program['start'], start) if program['start'] else start
             program['end'] = max(program['end'], task.finished or time.monotonic())
-        if task.module.get('scope', 'item') == 'item':
+        if item_scope:
             records.setdefault(task.item['id'], []).append(sample_state)
     rows = []
     for name, group in groups.items():
-        states = [combine(s) for s in group['items'].values()]
-        rows.append(dict(label=name, counts=counts(states), state=combine(states), programs=[
+        samples = [combine(s) for s in group['items'].values()]
+        shared = [combine(s) for s in group['cohorts'].values()]
+        rows.append(dict(label=name, counts=counts(samples or shared), state=combine(samples + shared), programs=[
             dict(name=key, label=p['label'], counts=counts(p['states']), state=combine(p['states']), elapsed=p['end'] - p['start'] if p['start'] else 0)
             for key, p in group['programs'].items()]))
     return dict(version=1, run=run, phase=phase, updated=time.time(), elapsed=time.monotonic() - started,
@@ -120,7 +123,7 @@ def progress_rows(data, mode, width):
                     for i, program in enumerate(group['programs'])]
         all_rows.extend(programs)
         c = group['counts']
-        if mode == 'detailed' or (mode == 'auto' and (c['running'] or c['retry'] or
+        if mode == 'detailed' or (mode == 'auto' and (group['state'] in ('running', 'retry') or c['running'] or c['retry'] or
                                                     any(p['counts']['failed'] for p in group['programs']))):
             rows.extend(programs)
     labels = [prefix + SYMBOLS[row['state']] + ' ' + row['label'] for row, prefix, _ in rows]
