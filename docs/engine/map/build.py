@@ -156,6 +156,7 @@ def main():
             calls='report_task.py → batch_report_tasks.' + func, source='bin/batch_report_tasks.py',
             line=functions[func].lineno, snippet=ast.get_source_segment(code, functions[func]))
     recipes = {name:read_yaml(defn['environment_file'])['dependencies'] for name,defn in ENVIRONMENTS.items() if 'environment_file' in defn}
+    recipes['spotyping_blast'] = read_yaml(ROOT/'environments/conda/spotyping/blast.yaml')['dependencies']
     scenarios = {id: dict(label=label, workflow=workflow, conda=plans('conda', id, workflow),
                            docker=plans('docker', id, workflow), local=plans('local', id, workflow)) for id,label,workflow in SCENARIOS}
     visible = {node['op'] for sc in scenarios.values() for node in sc['conda'].values()}
@@ -165,6 +166,9 @@ def main():
     for name, old_hash in version_snapshot['recipe_sha256'].items():
         if old_hash != hashlib.sha256((ROOT/'environments/conda'/name/'environment.yaml').read_bytes()).hexdigest():
             raise ValueError(f'Solver snapshot no longer matches {name}: refresh or label as historical')
+    for file, old_hash in version_snapshot.get('companion_recipe_sha256', {}).items():
+        if old_hash != hashlib.sha256((ROOT/'environments/conda'/file).read_bytes()).hexdigest():
+            raise ValueError(f'Solver snapshot no longer matches {file}')
     if version_snapshot['policy'] != read_yaml(ROOT/'examples/tools.yaml'):
         raise ValueError('examples/tools.yaml differs from solver snapshot')
     revision = subprocess.check_output(['git', 'log', '-1', '--format=%h', '--','engine','environments/conda','environments/docker/linux-64','environments/docker/Dockerfile','environments/docker/tblg-requirements.txt','config','bin'], cwd=ROOT, text=True).strip()

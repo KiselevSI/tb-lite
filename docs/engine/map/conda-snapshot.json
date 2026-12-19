@@ -588,30 +588,14 @@
     },
     "spotyping": {
       "base": {
-        "libzlib": "1.3.2",
-        "python": "1.6",
-        "coreutils": "9.12",
-        "gzip": "1.15",
-        "sed": "4.10",
-        "bash": "5.3",
-        "grep": "3.12",
-        "gawk": "5.4.2",
-        "curl": "8.24.0",
-        "blast": "2.17.0",
-        "spotyping": "2.1"
+        "spotyping": "2.1",
+        "python": "2.7.15",
+        "blast": "2.17.0"
       },
       "policy": {
-        "libzlib": "1.3.2",
-        "python": "1.6",
-        "coreutils": "9.12",
-        "gzip": "1.15",
-        "sed": "4.10",
-        "bash": "5.3",
-        "grep": "3.12",
-        "gawk": "5.4.2",
-        "curl": "8.24.0",
-        "blast": "2.17.0",
-        "spotyping": "2.1"
+        "spotyping": "2.1",
+        "python": "2.7.15",
+        "blast": "2.17.0"
       }
     },
     "sra": {
@@ -748,7 +732,7 @@
     "samtools": "8c0f2e5b27ac243b53fdf2b938dc2762de2aa474957de79771a562078383c027",
     "shell": "18e746bad1c3f64cc8e0910dfcf047c9f17cec423a1bff7e7df5f5e0d1623d81",
     "snpeff": "20f5ffff39cf8aefa98505acaf210f0553c432df9a879b3822c562fe9a972012",
-    "spotyping": "74fc5189c15b9bd5776e1e07fd8f15bae7c7f2132436651d312bf8d8d8a35407",
+    "spotyping": "22f055ddfa893ddff1bd1edee36b9e993060ef0b1f055aaf36fdbb47171ada05",
     "sra": "6fda4747e6b45fb92c3c67ca3f99aba096265c12d53eeb1026e8946df21c1d21",
     "sra_dump": "c2269b5c1cda3804e569cff5b229ea20f58e4493f50365982353532f15b87e60",
     "tblg": "c3e03b836108b6c9084427fc68266741bff9708148ac3f77077ea74e4361c469",
@@ -768,7 +752,8 @@
   "provenance": {
     "base": ".codex/environment-validation/solves/<env>.json (для нового чистого bwa базовый снимок отсутствует)",
     "policy": ".codex/tool-policy-validation/with-exceptions/<env>.json; для bwa — bwa-environment.json; для ismapper — ismapper-py39/ismapper.json; для mosdepth — minimum-exceptions/mosdepth.json. Все три пути относятся к .codex/tool-policy-validation/.",
-    "legacy_observed": "temp_test_tblite/results/versions.txt · прежний WGS, без привязки записи к модулю"
+    "legacy_observed": "temp_test_tblite/results/versions.txt · прежний WGS, без привязки записи к модулю",
+    "spotyping": "base: conda-meta двух проверенных префиксов, policy: отдельные решения .codex/spotyping-fix/policy-{environment,blast}.yaml.json. Показаны версии трёх активных программ; транзитивный BLAST префикса Python не используется."
   },
   "legacy_observed": {
     "nextflow": [
@@ -836,5 +821,8 @@
     "tblg": [
       "0.1.5"
     ]
+  },
+  "companion_recipe_sha256": {
+    "spotyping/blast.yaml": "ec2671b3e57972038c8d64eb355160a329fa06d8ae55d82ddec938d4654730ac"
   }
 }

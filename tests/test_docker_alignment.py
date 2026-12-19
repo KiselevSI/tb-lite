@@ -18,10 +18,7 @@ class DockerAlignment(unittest.TestCase):
                 self.assertEqual(ENVIRONMENTS[name]['image'], image_name(name))
                 versions = package_versions(name)
                 for pkg, wanted in snap['envs'][name]['policy'].items():
-                    if name == 'spotyping' and pkg == 'python':
-                        self.assertTrue(versions[pkg].startswith('2.7.'))
-                    else:
-                        self.assertEqual(versions[pkg], wanted, pkg)
+                    self.assertEqual(versions[pkg], wanted, pkg)
         for pkg in ('samtools', 'htslib'):
             self.assertEqual(package_versions('bwa')[pkg], package_versions('samtools')[pkg])
             for name in environments:
