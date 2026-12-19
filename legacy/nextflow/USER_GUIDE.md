@@ -31,7 +31,7 @@
   реестрах их нет), а после обновления пайплайна пересобрать их:
 
   ```bash
-  bash build-docker-images.sh
+  bash build-docker-images.sh legacy-all
   ```
 
   Если образ не собран, Nextflow падает с
@@ -516,7 +516,7 @@ BAM-файлы не сохраняются.
 - **Перезапуск после падения** — та же команда с `-resume`: готовые задачи
   возьмутся из кэша. В batch-режиме — `--resume-from N`.
 - **`pull access denied for tb-lite/<имя>`** — на машине нет локального
-  образа нужной версии. Соберите его: `bash build-docker-images.sh`.
+  образа нужной версии. Соберите его: `bash build-docker-images.sh legacy-all`.
 - **Образца нет в отчётах** — проверьте `Reports/general/bad_reads_*.txt`.
   Отбракованные образцы остаются в `FINAL_TABLE.xlsx` с пустыми полями
   после фильтра, но в `Reports/tb-platform/` не попадают.

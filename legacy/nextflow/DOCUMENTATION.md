@@ -727,7 +727,7 @@ python bin/write_import_snp_sql.py --data-dir /mnt/snp -o import_snp.sql
 Фактические версии конкретного прогона записаны в `<outdir>/versions.txt`.
 
 **Локальные образы** (`tb-lite/*`) собираются из `containers/dockerfiles/`
-скриптом `build-docker-images.sh` (тег задан в скрипте и должен совпадать
+командой `bash build-docker-images.sh legacy-all` (тег задан в скрипте и должен совпадать
 с тегом в `main.nf` модуля). Python-скрипты из `bin/` в образы не
 копируются: Nextflow монтирует `bin/` и добавляет его в `PATH`, так что
 образ содержит только окружение (Python, pandas, pysam и т. п.).

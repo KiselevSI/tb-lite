@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'bin')]
 
+from engine.docker_images import package_versions
 from engine.config import load_config, read_yaml
 from engine.scientific.catalog import ENVIRONMENTS, PROGRAMS
 from engine.scientific.graph import build
@@ -156,7 +157,7 @@ def main():
             line=functions[func].lineno, snippet=ast.get_source_segment(code, functions[func]))
     recipes = {name:read_yaml(defn['environment_file'])['dependencies'] for name,defn in ENVIRONMENTS.items() if 'environment_file' in defn}
     scenarios = {id: dict(label=label, workflow=workflow, conda=plans('conda', id, workflow),
-                           docker=plans('docker', id, workflow)) for id,label,workflow in SCENARIOS}
+                           docker=plans('docker', id, workflow), local=plans('local', id, workflow)) for id,label,workflow in SCENARIOS}
     visible = {node['op'] for sc in scenarios.values() for node in sc['conda'].values()}
     if visible != set(PROGRAMS):
         raise ValueError(f'Uncovered adapters: {visible ^ set(PROGRAMS)}')
@@ -166,9 +167,10 @@ def main():
             raise ValueError(f'Solver snapshot no longer matches {name}: refresh or label as historical')
     if version_snapshot['policy'] != read_yaml(ROOT/'examples/tools.yaml'):
         raise ValueError('examples/tools.yaml differs from solver snapshot')
-    revision = subprocess.check_output(['git', 'log', '-1', '--format=%h', '--','engine','environments/conda','config','bin'], cwd=ROOT, text=True).strip()
+    revision = subprocess.check_output(['git', 'log', '-1', '--format=%h', '--','engine','environments/conda','environments/docker/linux-64','environments/docker/Dockerfile','environments/docker/tblg-requirements.txt','config','bin'], cwd=ROOT, text=True).strip()
     payload = dict(meta=meta,reports=reports,scenarios=scenarios,recipes=recipes,
         images={n:e.get('image') for n,e in ENVIRONMENTS.items()},
+        docker_versions={n:package_versions(n) for n in ENVIRONMENTS if n!='host'},
         snapshot=version_snapshot, policy=read_yaml(ROOT/'examples/tools.yaml'),
         options={k:{opt:[t.__name__,v] for opt,(t,v) in opts.items()} for k,opts in OPTIONS.items()},
         revision=revision)
