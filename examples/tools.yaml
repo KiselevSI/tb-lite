@@ -3,11 +3,9 @@ versions:
   samtools: "1.23"
   htslib: "1.23"
 
-# Старый Python 3.9.6 ISMapper требует несовместимый zlib.
-# Вариант с Python 3.9.23 разрешён solver на linux-64.
-environment_versions:
-  ismapper:
-    python: "3.9.23"
+# Совместимые Python/SAMtools/HTSlib уже заданы в штатном рецепте ISMapper.
+# Здесь можно указать исключения по имени среды, если они понадобятся.
+environment_versions: {}
 
 # При необходимости раскомментируйте нужные параметры.
 # options:

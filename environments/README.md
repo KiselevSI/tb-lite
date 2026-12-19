@@ -26,6 +26,17 @@
 Точные версии Conda можно задать для всех рецептов с исключениями для конкретных
 сред через `--tools-config`. [Версии программ и результаты аудита](../docs/engine/tool-settings.md).
 
+### ISMapper в Conda
+
+[Основной рецепт](conda/ismapper/environment.yaml) фиксирует ISMapper 2.0.2,
+Python 3.9.23, SAMtools/HTSlib 1.23, BWA 0.7.19, BLAST 2.17.0 и BEDTools
+2.31.1. При обычном `--profile conda` движок создаёт эту среду автоматически.
+`--check` проверяет реальный вызов SAMtools внутри неё тем же способом, что
+и ISMapper. Программа `ismap --version` обозначает себя как 2.0, версия
+установленного пакета — 2.0.2. Если в пользовательском YAML явно указан
+старый сломанный `environments.ismapper.conda_prefix`, уберите это
+переопределение или выберите совместимый префикс.
+
 ### SpoTyping в Conda
 
 Штатная среда использует SpoTyping 2.1 под Python 2.7.15. BLAST 2.17.0

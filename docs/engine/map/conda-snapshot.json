@@ -216,46 +216,46 @@
     },
     "ismapper": {
       "base": {
-        "coreutils": "9.12",
-        "gzip": "1.15",
-        "sed": "4.10",
-        "libzlib": "1.2.13",
         "bash": "5.3",
-        "bwa": "0.7.18",
-        "zlib": "1.2.13",
         "bedtools": "2.31.1",
-        "gawk": "5.4.2",
-        "grep": "3.11",
-        "curl": "7.87.0",
-        "python": "3.9.6",
-        "numpy": "2.0.2",
-        "samtools": "1.5",
-        "biopython": "1.85",
-        "blast": "2.16.0",
-        "setuptools": "49.6.0",
-        "ismapper": "2.0.2",
-        "pip": "25.2"
-      },
-      "policy": {
-        "libzlib": "1.3.2",
-        "coreutils": "9.12",
-        "gzip": "1.15",
-        "sed": "4.10",
-        "bedtools": "2.31.1",
-        "bash": "5.3",
-        "bwa": "0.7.19",
-        "grep": "3.12",
-        "python": "3.9.23",
-        "gawk": "5.4.2",
-        "curl": "8.21.0",
-        "htslib": "1.23",
-        "setuptools": "49.6.0",
-        "numpy": "2.0.2",
-        "pip": "25.2",
-        "samtools": "1.23",
         "biopython": "1.85",
         "blast": "2.17.0",
-        "ismapper": "2.0.2"
+        "bwa": "0.7.19",
+        "coreutils": "9.12",
+        "curl": "8.21.0",
+        "gawk": "5.4.2",
+        "grep": "3.12",
+        "gzip": "1.15",
+        "htslib": "1.23",
+        "ismapper": "2.0.2",
+        "libzlib": "1.3.2",
+        "numpy": "2.0.2",
+        "pip": "25.2",
+        "python": "3.9.23",
+        "samtools": "1.23",
+        "sed": "4.10",
+        "setuptools": "49.6.0"
+      },
+      "policy": {
+        "bash": "5.3",
+        "bedtools": "2.31.1",
+        "biopython": "1.85",
+        "blast": "2.17.0",
+        "bwa": "0.7.19",
+        "coreutils": "9.12",
+        "curl": "8.21.0",
+        "gawk": "5.4.2",
+        "grep": "3.12",
+        "gzip": "1.15",
+        "htslib": "1.23",
+        "ismapper": "2.0.2",
+        "libzlib": "1.3.2",
+        "numpy": "2.0.2",
+        "pip": "25.2",
+        "python": "3.9.23",
+        "samtools": "1.23",
+        "sed": "4.10",
+        "setuptools": "49.6.0"
       }
     },
     "kraken": {
@@ -720,7 +720,7 @@
     "fastp": "211537949b198a2b31ae49c37976c6b1e57e1a772b8b99be3ff185a09f6b1fce",
     "fastqc": "5af0bf03bc107fc9b64a887ddfea25592cc0c5c140370e489305a3f9f4fcd705",
     "freebayes": "82a4819f68b37f8fef53abb1458dc66e0bc4d409e77d66727c4438fdb1fdec40",
-    "ismapper": "ff7ff63e1101f07e3c62c4aaa091b9dc661ca3869380860848233fb6e0bbeb71",
+    "ismapper": "a7a039e327cac029348562d9270aefcec5f9ea5d7a51667afef301449259c882",
     "kraken": "7199a4379f1019c366edb82f047612d9a9980e95dbdb23938e1a5fcee19a49b7",
     "mosdepth": "d857f01df9f69c897c5317ce077d6d6cee1e5da4cba1c436ea05af0731c99b9d",
     "multiqc": "b3744bc9c427cefb309b2df05da5d3d3b42eb390da5af9e36e365050ed39387a",
@@ -743,17 +743,14 @@
       "samtools": "1.23",
       "htslib": "1.23"
     },
-    "environment_versions": {
-      "ismapper": {
-        "python": "3.9.23"
-      }
-    }
+    "environment_versions": {}
   },
   "provenance": {
     "base": ".codex/environment-validation/solves/<env>.json (для нового чистого bwa базовый снимок отсутствует)",
     "policy": ".codex/tool-policy-validation/with-exceptions/<env>.json; для bwa — bwa-environment.json; для ismapper — ismapper-py39/ismapper.json; для mosdepth — minimum-exceptions/mosdepth.json. Все три пути относятся к .codex/tool-policy-validation/.",
     "legacy_observed": "temp_test_tblite/results/versions.txt · прежний WGS, без привязки записи к модулю",
-    "spotyping": "base: conda-meta двух проверенных префиксов, policy: отдельные решения .codex/spotyping-fix/policy-{environment,blast}.yaml.json. Показаны версии трёх активных программ; транзитивный BLAST префикса Python не используется."
+    "spotyping": "base: conda-meta двух проверенных префиксов, policy: отдельные решения .codex/spotyping-fix/policy-{environment,blast}.yaml.json. Показаны версии трёх активных программ; транзитивный BLAST префикса Python не используется.",
+    "ismapper": "После обновления штатного рецепта: base — conda-meta нового префикса обычного WGS DRR473731, без --tools-config; policy — проверенный linux-64 план .codex/ismapper-default/final-policy-plan.json."
   },
   "legacy_observed": {
     "nextflow": [
