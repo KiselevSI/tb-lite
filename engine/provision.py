@@ -211,9 +211,14 @@ def verify_package_versions(prefix, pins, required):
             raise ValueError(f'{prefix}: {name}={installed.get(name, "отсутствует")}, требуется {pins[name]}')
 
 
-def conda_prefix(config, name, definition, *, create=False, progress=None):
+def conda_pins(config, name):
     policy = config['tools']
-    pins = dict(policy['versions'], **policy['environment_versions'].get(name, {}))
+    return dict(policy['versions'], **policy['environment_versions'].get(name, {}))
+
+
+def conda_prefix(config, name, definition, *, create=False, progress=None, pins=None):
+    if pins is None:
+        pins = conda_pins(config, name)
     explicit = definition.get('conda_prefix')
     if explicit:
         prefix = Path(explicit).expanduser().resolve()

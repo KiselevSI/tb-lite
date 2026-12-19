@@ -1,9 +1,10 @@
-# Standalone engine specification; scientific pins retained from local/genotyping/spotyping.
+# Interpreter and script. The managed stage calls BLAST from blast.yaml.
 channels:
 - conda-forge
 - bioconda
 - nodefaults
 dependencies:
+- conda-forge::python==2.7.15
 - bioconda::spotyping=2.1
 - conda-forge::bash
 - conda-forge::coreutils

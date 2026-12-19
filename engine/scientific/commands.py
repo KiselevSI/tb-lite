@@ -412,6 +412,14 @@ def genotype_script(b):
         b.cmd('tblg', source, '-o', s + '.lg.tsv')
         b.collect(q(s + '.lg.tsv'), 'public/lineage')
     elif op == 'spotyping':
+        if b.environment.get('blast_environment'):
+            # Only expose the two BLAST commands; a Python in the BLAST prefix
+            # must never take precedence over the script's Python 2.7.
+            from ..spotyping_runtime import BLAST_TOOLS
+            b.cmd('mkdir', '-p', '.engine/spotyping-tools')
+            for tool in BLAST_TOOLS:
+                b.link(b.environment['executables'][tool]['path'], '.engine/spotyping-tools/' + tool)
+            b.raw('export PATH="$PWD/.engine/spotyping-tools:$PATH"')
         b.cmd('SpoTyping.py', *reads_for(task, tasks), '--noQuery', '-o', s)
         b.raw(f"awk -F '\\t' -v OFS='\\t' -v S={q(s)} 'NR==1 {{print S, $2, $3}}' {q(s)} > {q(s + '.tsv')}")
         b.required(s, s + '.tsv', s + '.log')

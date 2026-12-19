@@ -61,7 +61,11 @@ def inspect(config, specs, *, create=False, progress=None):
         else:
             if profile == 'conda':
                 from .provision import conda_prefix
-                prefix, preparation = conda_prefix(config, name, definition, create=create, progress=progress)
+                pins = None
+                if name == 'spotyping' and spec.get('adapter'):
+                    from .spotyping_runtime import primary_pins
+                    pins = primary_pins(config, definition)
+                prefix, preparation = conda_prefix(config, name, definition, create=create, progress=progress, pins=pins)
                 if preparation:
                     info['preparation'] = preparation
                 executable = (definition.get('executable') or '/bin/bash') if spec.get('adapter') else str(Path(prefix) / 'bin/python')
@@ -100,7 +104,10 @@ def inspect(config, specs, *, create=False, progress=None):
                 if not executable:
                     raise ValueError(f'{name}: необходимая программа не найдена: {tool}')
                 info['executables'][tool] = dict(path=executable, sha256=digest(Path(executable).resolve()))
-            if name in VERSIONS:
+            if name == 'spotyping' and profile == 'conda':
+                from .spotyping_runtime import inspect_runtime
+                inspect_runtime(config, definition, info, create, progress)
+            elif name in VERSIONS:
                 program, command_text = VERSIONS[name]
                 info['tool_versions'] = {program: probe(['bash', '-c', '( ' + command_text + ' ) || true'], environment)}
             import shlex
