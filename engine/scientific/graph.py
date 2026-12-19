@@ -110,7 +110,7 @@ def build(config):
             depth = add('mosdepth', item, [dedup, fai, gate], condition=(gate.key, 'passed'), assets=('reference',))
             metrics.append(add('rd', item, [depth], assets=('rd_db',)))
             prof_input = dedup
-            if config['environments']['profiler'].get('profile', config['profile']) == 'conda':
+            if config['environments']['profiler'].get('profile', config['profile']) in ('conda', 'docker'):
                 prof_input = add('profiler_bam', item, [dedup, gate], condition=(gate.key, 'passed'))
             metrics.append(add('profiler', item, [prof_input, gate], condition=(gate.key, 'passed')))
             metrics.append(add('ismapper', item, [final, gate], condition=(gate.key, 'passed'),

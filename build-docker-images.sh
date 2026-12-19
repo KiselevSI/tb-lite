@@ -1,13 +1,14 @@
 #!/bin/bash
 # build-docker-images.sh
 #
-# Сборка Docker-образов для запуска пайплайна в Docker-режиме.
-# Кастомные образы собираются из Dockerfile-ов в containers/dockerfiles/
-# Публичные образы скачиваются из Docker Hub.
+# Собственный движок: образы linux/amd64 из environments/docker/.
+# legacy-all, reports, ann-table, spotyping: прежние теги Nextflow/standalone.
 #
 # Использование:
 #   cd /path/to/tb-lite
-#   bash build-docker-images.sh
+#   bash build-docker-images.sh engine              # весь научный граф
+#   bash build-docker-images.sh engine bwa samtools # отдельные среды
+#   bash build-docker-images.sh legacy-all          # прежний каталог
 #
 # После сборки запускайте пайплайн:
 #   ./tb-lite.sh --workflow wgs --profile docker --input samples.csv --outdir results --max-cpus 12 --max-memory 24GB
@@ -15,6 +16,7 @@
 set -euo pipefail
 
 TARGET="${1:-all}"
+if (($#)); then shift; fi
 
 # Контекст сборки — корень проекта (нужен для COPY assets/scripts/*)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,7 +60,13 @@ configure_docker_auth() {
 trap cleanup EXIT
 configure_docker_auth
 
-echo "=== Сборка кастомных Docker-образов ==="
+if [[ "$TARGET" == engine || "$TARGET" == all ]]; then
+    python3 environments/docker/build.py "$@"
+    exit
+fi
+if (($#)); then echo "Лишние аргументы для $TARGET" >&2; exit 2; fi
+
+echo "=== Сборка прежних Docker-образов ==="
 echo "Контекст сборки: $(pwd)"
 
 build_spotyping_image() {
@@ -84,7 +92,7 @@ build_all_images() {
 }
 
 case "$TARGET" in
-    all)
+    legacy-all)
         build_all_images
         ;;
     reports|reports-only|tables)
@@ -98,12 +106,12 @@ case "$TARGET" in
         ;;
     *)
         echo "Неизвестная цель сборки: $TARGET" >&2
-        echo "Использование: bash build-docker-images.sh [all|reports|ann-table|spotyping]" >&2
+        echo "Использование: bash build-docker-images.sh [all|engine [среды...]|legacy-all|reports|ann-table|spotyping]" >&2
         exit 1
         ;;
 esac
 
-if [[ "$TARGET" == "all" ]]; then
+if [[ "$TARGET" == "legacy-all" ]]; then
     echo ""
     echo "=== Скачивание публичных Docker-образов ==="
 
@@ -144,4 +152,4 @@ echo ""
 echo "=== Готово! ==="
 echo ""
 echo "Запуск пайплайна:"
-echo "  ./tb-lite.sh --workflow wgs --profile docker --input samples.csv --outdir results --max-cpus 12 --max-memory 24GB"
+echo "  ./nextflow-legacy.sh main -profile docker --input samples.csv --outdir results_legacy"

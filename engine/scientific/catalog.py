@@ -1,38 +1,21 @@
 """Pinned environments and default resource requests from the legacy graph."""
 from pathlib import Path
-WAVE = 'community.wave.seqera.io/library/'
-ENVIRONMENTS = {
-    'host': {'profile': 'local'},
-    'fastp': {'image': WAVE + 'fastp:1.1.0--08aa7c5662a30d57'},
-    'bbmap': {'image': WAVE + 'bbmap_pigz:07416fe99b090fa9'},
-    'fastqc': {'image': 'staphb/fastqc:0.12.1'},
-    'bwa': {'image': WAVE + 'bwa_htslib_samtools:83b50ff84ead50d0'},
-    'samtools': {'image': WAVE + 'htslib_samtools:1.23.1--5b6bb4ede7e612e5'},
-    'picard': {'image': WAVE + 'picard:3.4.0--e9963040df0a9bf6'},
-    'tbmix': {'image': 'tb-lite/tb-mix:1.0'},
-    'freebayes': {'image': 'quay.io/biocontainers/freebayes:1.3.10--hbefcdb2_0'},
-    'bcftools': {'image': WAVE + 'bcftools_htslib:1.23.1--9f08ec665533d64a'},
-    'snpeff': {'image': WAVE + 'snpeff:5.4.0c--e08ddc54579e82bd'},
-    'tblg': {'image': 'tb-lite/tblg:1.0'},
-    'spotyping': {'image': 'tb-lite/spotyping:2.0'},
-    'rd': {'image': 'tb-lite/rd-scanner:2.0'},
-    'profiler': {'image': 'staphb/tbprofiler:6.6.6'},
-    'ismapper': {'image': 'quay.io/biocontainers/ismapper:2.0.2--pyhdfd78af_1'},
-    'mosdepth': {'image': WAVE + 'mosdepth_htslib:0f58993cb6d93294'},
-    'kraken': {'image': WAVE + 'kraken2_coreutils_pigz:920ecc6b96e2ba71'},
-    'bracken': {'image': WAVE + 'bracken:3.1--22a4e66ce04c5e01'},
-    'shell': {'image': 'ubuntu:22.04'},
-    'reports': {'image': 'tb-lite/tb-platform-tables:1.1'},
-    'ann_table': {'image': 'tb-lite/ann-table:1.0'},
-    'multiqc': {'image': 'multiqc/multiqc:v1.30'},
-    'sra': {'image': 'quay.io/biocontainers/sra-tools:3.2.1--h4304569_1'},
-    'sra_dump': {'image': WAVE + 'sra-tools_pigz:4a694d823f6f7fcf'},
-}
+from ..docker_images import image_name
 
-for _name, _definition in ENVIRONMENTS.items():
-    if _name != 'host':
-        _definition['environment_file'] = str(Path(__file__).resolve().parents[2] /
-            'environments/conda' / _name / 'environment.yaml')
+# The host executes control.py. Every scientific container has a matching
+# reviewed Conda lock, including the two executables used by mapping.
+ENVIRONMENTS = {'host': {'profile': 'local'}}
+for _name in (
+    'fastp', 'bbmap', 'fastqc', 'bwa', 'samtools', 'picard', 'tbmix', 'freebayes',
+    'bcftools', 'snpeff', 'tblg', 'spotyping', 'rd', 'profiler', 'ismapper',
+    'mosdepth', 'kraken', 'bracken', 'shell', 'reports', 'ann_table', 'multiqc',
+    'sra', 'sra_dump',
+):
+    ENVIRONMENTS[_name] = {
+        'image': image_name(_name),
+        'environment_file': str(Path(__file__).resolve().parents[2] /
+                                'environments/conda' / _name / 'environment.yaml'),
+    }
 
 TOOLS = {
     'fastp': ('fastp',), 'bbmap': ('repair.sh', 'bbversion.sh'), 'fastqc': ('fastqc',),

@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!linux-64/
+!linux-64/*.lock
+!tblg-requirements.txt

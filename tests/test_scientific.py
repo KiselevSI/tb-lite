@@ -132,6 +132,14 @@ class ScientificGraphTests(ScientificFixture):
             with self.assertRaisesRegex(ValueError, 'не найдена: bwa'):
                 inspect(pure, [plan(pure)['reference_index:cohort'].module])
 
+    def test_docker_prepares_profiler_bam_with_canonical_samtools(self):
+        tasks = plan(self.config(profile='docker'))
+        prep = tasks['profiler_bam:A']
+        self.assertEqual(prep.module['environment'], 'samtools')
+        self.assertIn(prep.key, tasks['profiler:A'].needs)
+        self.assertIn('dedup:A', prep.needs)
+        self.assertEqual(prep.module['condition'], ('gate:A', 'passed'))
+
     def test_batching_is_opt_in_and_saved_configuration_is_preserved(self):
         plain = self.config()
         self.assertEqual(plain['pipeline']['batch_size'], 0)

@@ -47,9 +47,15 @@ def inspect(config, specs, *, create=False, progress=None):
             try:
                 metadata = json.loads(probe([docker, 'image', 'inspect', image]))[0]
             except ValueError as exc:
-                action = './build-docker-images.sh' if image.startswith('tb-lite/') else f'docker pull {image}'
+                action = (f'bash build-docker-images.sh engine {name}' if image.startswith('tb-lite/engine-')
+                          else f'Подготовьте образ {image}')
                 raise ValueError(f'{exc}\nДля подготовки образа {image}: {action}') from exc
             info.update(image=image, image_id=metadata['Id'], python=definition.get('executable') or 'python3', docker=docker)
+            if spec.get('adapter'):
+                from .docker_images import validate_image
+                contract = validate_image(name, image, metadata['Config'].get('Labels') or {}, config['tools'])
+                if contract:
+                    info['docker_lock_sha256'] = contract
             # Image identity is verified without launching or downloading a container.
             info['version'] = metadata['Id']
         else:
