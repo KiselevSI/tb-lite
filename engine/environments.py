@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,28 @@ def probe(argv, env=None):
     if result.returncode:
         raise ValueError(f'Проверка окружения завершилась {result.returncode}: {result.stderr.strip()}')
     return result.stdout.strip()
+
+
+def check_ismapper_samtools(info, env):
+    """Match ISMapper's own startup probe: SAMtools help on stderr, without arguments."""
+    expected = Path(info['conda_prefix']) / 'bin/samtools'
+    command = shutil.which(env.get('SAMTOOLS', 'samtools'), path=env['PATH'])
+    if not command or not expected.is_file() or Path(command).resolve() != expected.resolve():
+        raise ValueError(f'ISMapper: нужен SAMtools из {expected}; проверьте conda_prefix и SAMTOOLS')
+    try:
+        proc = subprocess.run([command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, timeout=30, env=env)
+        stderr = proc.stderr.decode('utf-8')
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f'ISMapper: не удалось проверить {command}: {exc}') from exc
+    # A working SAMtools prints its usage and exits 1. A broken dynamic loader
+    # exits 127; ismap --version alone never detects that failure.
+    version = re.search(r'^Version:[ \t]+([01]\.\d+[^\s]*)', stderr, re.MULTILINE)
+    if proc.returncode not in (0, 1) or not version:
+        raise ValueError(f'ISMapper: {command}, код {proc.returncode}, нет ожидаемого ответа Version: '
+                         f'{stderr.strip()[:400]}. Используйте штатный рецепт или совместимый conda_prefix.')
+    info['executables']['samtools'] = dict(path=command, sha256=digest(expected.resolve()))
+    info['tool_versions']['samtools'] = version[1]
 
 
 def inspect(config, specs, *, create=False, progress=None):
@@ -110,6 +133,8 @@ def inspect(config, specs, *, create=False, progress=None):
             elif name in VERSIONS:
                 program, command_text = VERSIONS[name]
                 info['tool_versions'] = {program: probe(['bash', '-c', '( ' + command_text + ' ) || true'], environment)}
+            if name == 'ismapper' and profile == 'conda':
+                check_ismapper_samtools(info, environment)
             import shlex
             for program, command_text in ({'SnpSift': shlex.quote(info['executables']['SnpSift']['path']) + ' -version 2>&1'} if name == 'ann_table' else
                                            {'picard': 'picard MarkDuplicates --version 2>&1'} if name == 'picard' else {}).items():

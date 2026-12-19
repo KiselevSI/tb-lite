@@ -1,12 +1,21 @@
-# Standalone engine specification; scientific pins retained from nf-core/ismapper.
+# Validated standalone ISMapper stack. Pin internal tools as well as the Python package.
 channels:
 - conda-forge
 - bioconda
 - nodefaults
 dependencies:
-- bioconda::ismapper=2.0.2
-- conda-forge::python=3.9.6
-- conda-forge::setuptools=49.6.0
+- bioconda::ismapper==2.0.2
+- conda-forge::python==3.9.23
+- conda-forge::setuptools==49.6.0
+- bioconda::samtools==1.23
+- bioconda::htslib==1.23
+- bioconda::bwa==0.7.19
+- bioconda::bedtools==2.31.1
+- bioconda::blast==2.17.0
+- conda-forge::biopython==1.85
+# Keep the versions of the supporting libraries from the validated environment.
+- conda-forge::curl==8.21.0
+- conda-forge::zstd==1.5.7
 - conda-forge::bash
 - conda-forge::coreutils
 - conda-forge::gawk
