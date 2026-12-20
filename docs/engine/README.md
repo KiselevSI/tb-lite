@@ -2,8 +2,7 @@
 
 Общий движок исполняет научные WGS/SRA, annotation, matrix, reports и snp-db
 графы из `engine/scientific/`, включая последовательные батчи, а также прежние demo/custom описания.
-Научные команды и примеры — в [scientific.md](scientific.md). Старый Nextflow
-сохранён в `legacy/nextflow/`; полный контракт публикаций — в [инвентаризации](inventory.md).
+Научные команды и примеры — в [scientific.md](scientific.md). Контракт публикаций приведён в [инвентаризации](inventory.md).
 Состояние этапов и результаты проверок — в [отчёте](validation.md).
 
 ## Запуск
@@ -223,6 +222,9 @@ DEMO_OUT/
 
 Прежние check/dry-run/status без явного engine config/input сохраняют маршрутизацию
 к сборщику. Его режимы auto/compact/detailed сохраняют прежнюю семантику.
+Для автономного сборщика с `--profile conda` можно указать готовый префикс
+через `TB_LITE_REPORT_CONDA`. Без него сборщик проверяет именованную среду
+`tb-lite-reports`, зарегистрированные среды Conda и текущий Python.
 Режим reports-only передаёт все аргументы прежнему скрипту; общие YAML и бюджеты
 движка к нему пока не применяются. Он читает фактические публикации, не samplesheet.
 Научные режимы WGS и `--workflow reports` исполняют реальные функции таблиц
@@ -290,5 +292,4 @@ python3 examples/check_state_storage.py --directory /shared/tb-lite-probe-UNIQUE
 
 Зафиксировать оба hostname, mount/fstype/options, Python/SQLite версии, вывод
 и exit codes. Повторить обрыв соединения/восстановление на разрешённом тестовом
-NFS-стенде. Локальный PASS не подтверждает NFS; пока не выполнено, кластерный
-production-переход и удаление legacy остаются отложенными.
+NFS-стенде. Готовность кластерного запуска зависит от результатов на целевой NFS.

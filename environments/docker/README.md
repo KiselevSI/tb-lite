@@ -23,8 +23,9 @@ python3 environments/docker/verify.py bwa samtools ismapper
 ```
 
 Команда без аргументов или с `all` также собирает каталог нового движка.
-`legacy-all` готовит прежние образы для Nextflow. Цели `reports`, `ann-table`
-и `spotyping` сохранены для прежних тегов. Движок сам не делает pull/build.
+Цели `reports`, `ann-table` и `spotyping` собирают соответствующие среды
+движка. Автономный сборщик `run_batch_reports.sh --profile docker` также
+использует образ `reports`. Движок сам не делает pull/build.
 В конфиге запуска выбирают профиль как раньше. Перед расчётом `--check`
 сверяет подготовленный ID и OCI-метку lock; задача запускается по этому ID.
 Явное переопределение `environments.<name>.image` сохраняется для пользовательских

@@ -86,12 +86,10 @@ if [[ -n "$scratch" ]]; then
 fi
 reports=("$root/bin/batch_reports.py" "${options[@]}")
 
-# A Nextflow cache can be relocated, or have no original YAML path in its history.
-# Check the actual interpreter before selecting a cached report environment.
+# Prefer the named report environment, then check registered Conda prefixes.
 find_report_conda() {
-    local cache="${NXF_CONDA_CACHEDIR:-$HOME/.nextflow_conda_cache/tb-lite}"
     local prefix meta
-    local -a candidates=("$HOME/miniconda3/envs/tb-lite-reports" "$cache"/env-*)
+    local -a candidates=("$HOME/miniconda3/envs/tb-lite-reports")
     if [[ -r "$HOME/.conda/environments.txt" ]]; then
         while IFS= read -r prefix; do
             [[ "$prefix" == /* ]] && candidates+=("$prefix")
@@ -102,10 +100,7 @@ find_report_conda() {
         [[ -x "$prefix/bin/python" && -z "${seen[$prefix]:-}" ]] || continue
         seen[$prefix]=1
         meta="$prefix/conda-meta"
-        if [[ "${prefix##*/}" != tb-lite-reports ]] &&
-           ! grep -Eq '/reports/(tb_platform_tables|final_table)/environment.yml' "$meta/history" 2>/dev/null; then
-            # Only consider other Nextflow cache entries with all dependencies.
-            [[ "${prefix##*/}" == env-* ]] || continue
+        if [[ "${prefix##*/}" != tb-lite-reports ]]; then
             compgen -G "$meta/pandas-*.json" >/dev/null &&
                 compgen -G "$meta/biopython-*.json" >/dev/null &&
                 compgen -G "$meta/openpyxl-*.json" >/dev/null &&
@@ -139,8 +134,9 @@ case "$profile" in
         if [[ -t 2 ]]; then tty=(-t); fi
         volumes=()
         for mount in "${mounts[@]}"; do volumes+=(-v "$mount"); done
+        image="$(cd "$root" && python3 -c 'from engine.docker_images import image_name; print(image_name("reports"))')"
         docker run --rm --pull=never "${tty[@]}" --user "$(id -u):$(id -g)" "${volumes[@]}" \
-            tb-lite/tb-platform-tables:1.1 python3 "${reports[@]}" ;;
+            "$image" python3 "${reports[@]}" ;;
     singularity)
         runtime=singularity
         if command -v apptainer >/dev/null 2>&1; then runtime=apptainer; fi

@@ -1,14 +1,13 @@
 # Инвентаризация миграции · 16 декабря 2026
 
-Обновлено после переноса научного графа: исходные пути `.nf`, `modules/`,
-`subworkflows/`, `workflows/`, `lib/`, `conf/` ниже теперь относительны
-`legacy/nextflow/`. Реализация нового графа — `engine/scientific/`.
+Исходные пути Nextflow ниже относятся к [архиву на момент сравнения](https://github.com/KiselevSI/tb-lite/tree/073bed016d62542dccb3c1302b95313ecc010f6f/legacy/nextflow).
+Текущий граф находится в `engine/scientific/`.
 Фактические проверки отделены от наличия адаптеров в [validation.md](validation.md).
 
 После первого пользовательского запуска политика ошибок нового приложения
 изменена по явному запросу: все научные этапы имеют две попытки всего, затем
 останавливают запуск с ошибкой. Вложенные повторы SRA удалены. Это отличие
-от сохранённого Nextflow, а не изменение научных фильтров или публикаций.
+от прежнего Nextflow, а не изменение научных фильтров или публикаций.
 
 После сравнения пользовательских результатов согласованы новые отличия от legacy:
 
@@ -16,7 +15,7 @@
 - WGS разбивается на последовательные батчи при положительном `--batch-size N`;
   без настройки разбиения нет. После успешного батча очищаются private cache/work
   с сохранением проверяемой контрольной точки и публикаций. Resume сохраняет размер
-  прежнего запуска; корневой `run_batches.sh` удалён, исторический остался в legacy.
+  прежнего запуска.
 - `Reports/tb-platform/snp/` финализируется также в обычном WGS, если не отключён.
 - SNP-матрица WGS требует `--snp-matrix`; MultiQC независимо управляется своим флагом.
 - `--publish-intermediates sra bam` выбирает SRA и/или итоговый dedup BAM с индексом
@@ -24,7 +23,7 @@
 - RD SQLite исключён, IS6110-таблицы ссылаются на публичные файлы, versions.txt
   сохраняет двухколоночный TSV. DR Excel сохраняет типы исходного workbook.
 
-Дерево ниже описывает сохранённый Nextflow; новые исключения перечислены здесь.
+Дерево ниже описывает исторический запуск Nextflow; новые исключения перечислены здесь.
 
 Историческая исходная точка первого задания: ветка `codex/batch-reports`, HEAD `c47f8db`, перед началом — два
 локальных коммита (`c88aa76`, `c47f8db`). Их diff: 17 файлов, 1741 добавление,
@@ -46,7 +45,7 @@ Conda Python имеет окружение отчётов, но исходно �
 | `batch_reports.nf` | Готовый `--outdir`, фиксированные glob/checkIfExists | Reports, MultiQC, SNP DB final; fallback shards | `--workflow reports`: функции таблиц проверены против standalone; MultiQC — искусственный контракт |
 | `batch_reports.nf -entry SNP_DB_ONLY` | shards, иначе annotate_vcf | Reports/tb-platform/snp, fallback rebuilt shards | `--workflow snp-db`: финализация и fallback реализованы |
 | `snp_matrix.nf` | `--vcf_input` sample,vcf; ≥2 образцов с count <5000 | Reports/snp_matrix | `--workflow matrix`: 8 реальных Docker-задач на двух искусственных VCF, exit 0 |
-| `run_batches.sh` | input/pipeline/input-mode auto,fastq,sra; batch-size; resume-from | WGS батчей + standalone reports; filter lists | Legacy сохранён. Новый `tb-lite.sh --batch-size N`: один DAG, последовательность, SNP/final reports, validated resume-from; сквозной тест 3 батчей |
+| `run_batches.sh` | input/pipeline/input-mode auto,fastq,sra; batch-size; resume-from | WGS батчей + standalone reports; filter lists | `tb-lite.sh --batch-size N`: один DAG, последовательность, SNP/final reports, validated resume-from; сквозной тест 3 батчей |
 | `run_batch_reports.sh` | `--input-dir` источник, `--outdir` назначение | general/, tb-platform/ | Проверен синтетическими тестами; без MultiQC и матрицы |
 | `tb-lite.sh --reports-only` | Все прежние аргументы сборщика | Как run_batch_reports.sh | Совместимый делегирующий вход |
 | `make_samplesheet.py` | `-i DIR -o CSV` | FASTQ samplesheet | Сохранён |
@@ -204,7 +203,7 @@ general.tsv и SNP-таблицы. Отличались tbdb и отдельны
 skip_* комбинаций, custom assets и Conda/Docker/Singularity/Kubernetes.
 Все перечисленные научные стадии реализованы для local/Conda/Docker. Полный биологический паритет
 WGS ещё не подтверждён: нет сравнительного запуска старой и новой реализации
-на согласованном SE/PE/SRA/Kraken наборе. Критерий удаления legacy не выполнен.
+на согласованном SE/PE/SRA/Kraken наборе.
 
 Дополнение 16 декабря: для нового графа добавлены самостоятельные
 `environments/conda/*/environment.yaml`, автоматическое создание/повторное

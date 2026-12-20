@@ -80,7 +80,7 @@ def build_samplesheet(in_dir: Path):
     return rows
 
 def main():
-    ap = argparse.ArgumentParser(description='Создать samplesheet.csv для Nextflow из директории с gzipped FASTQ.')
+    ap = argparse.ArgumentParser(description='Создать samplesheet.csv для TB-Lite из директории с gzipped FASTQ.')
     ap.add_argument('-i', '--input', required=True, help='Входная директория с файлами *.fastq.gz или *.fq.gz')
     ap.add_argument('-o', '--output', required=True, help='Путь к выходному CSV')
     args = ap.parse_args()

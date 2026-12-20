@@ -3,8 +3,6 @@
 Все основные режимы запускаются через `tb-lite.sh` без Nextflow.
 Команды для пользователя — в [README.md](README.md), подробные научные
 контракты — в [docs/engine/scientific.md](docs/engine/scientific.md).
-Спецификация старого DSL2 сохранена отдельно в
-[legacy/nextflow/DOCUMENTATION.md](legacy/nextflow/DOCUMENTATION.md).
 
 ## 1. Точки входа
 
@@ -83,7 +81,7 @@ CPU/RAM/jobs задаются независимо; `--machine-profile cluster` 
 также ограничения контейнера. Научный этап имеет две попытки, затем ошибку.
 
 Conda создаётся из самостоятельных YAML, кэшируется и сохраняется после батчей.
-Docker использует подготовленные образы из [точных Conda-пакетов](environments/docker/README.md); скрипт сборки сохраняет отдельную цель для legacy. Tbdb закреплена на `13b6ed45`, но автоматическая её
+Docker использует подготовленные образы из [точных Conda-пакетов](environments/docker/README.md). Tbdb закреплена на `13b6ed45`, но автоматическая её
 подготовка пока реализована для local/Conda; Docker принимает внешнюю базу или
 проверяет commit встроенной по результату. Подробности и ограничения:
 [environments/README.md](environments/README.md).
@@ -92,8 +90,7 @@ Docker использует подготовленные образы из [то
 
 [validation.md](docs/engine/validation.md) разделяет реализацию, искусственные
 тесты, реальные сравнения и проверки, требующие кластера. Результаты generic demo
-не доказывают биологический паритет WGS. Старое приложение остаётся доступным
-только как явно выбранный legacy-вход; корневого `run_batches.sh` больше нет.
+не доказывают биологический паритет WGS.
 
 ## 7. Загрузка в TB Platform
 
@@ -107,8 +104,9 @@ SQL-файл нового движка находится в `<outdir>/Reports/t
 python3 bin/write_import_snp_sql.py --data-dir /mnt/snp -o import_snp.sql
 ```
 
-Схемы и исторический порядок импорта описаны в
-[спецификации TB Platform](legacy/nextflow/DOCUMENTATION.md#7-загрузка-в-tb-platform).
+SQL формирует `bin/write_import_snp_sql.py`. Контракт ключей SNP проверяется
+в `tests/test_vcf_to_snp_shards.py`. Исходное описание полей и схемы загрузки
+сохранено в [истории проекта](https://github.com/KiselevSI/tb-lite/blob/073bed016d62542dccb3c1302b95313ecc010f6f/docs/superpowers/specs/2026-08-06-snp-db-tables-design.md).
 Требования актуальной установки TB Platform нужно сверять отдельно; запуск
 TB-Lite сам по себе импорт в базу не выполняет.
 
@@ -121,4 +119,3 @@ TB-Lite сам по себе импорт в базу не выполняет.
 - `engine/environments.py`, `provision.py`, `scientific/tbdb.py`, `environments/conda/` — среды и база.
 - `engine/progress.py`, `benchmark.py` — терминал и измерения.
 - `bin/` — переиспользуемые научные и отчётные CLI.
-- `legacy/nextflow/` — сохранённый прежний пайплайн и его документация.

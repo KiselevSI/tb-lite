@@ -1,4 +1,4 @@
-"""Build only engine images, leaving all legacy tags untouched."""
+"""Build TB-Lite Docker images from the checked-in linux-64 locks."""
 import argparse
 from pathlib import Path
 import subprocess

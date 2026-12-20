@@ -38,8 +38,6 @@ TB-Lite: Mycobacterium tuberculosis whole-genome sequencing analysis pipeline.
 
 ## Software
 
-- **Nextflow** - Di Tommaso P, et al. Nextflow enables reproducible computational workflows. Nat Biotechnol. 2017;35(4):316-319. doi:10.1038/nbt.3820
-
 - **Docker** - Merkel D. Docker: lightweight Linux containers for consistent development and deployment. Linux J. 2014;2014(239):2.
 
 - **Singularity** - Kurtzer GM, Sochat V, Bauer MW. Singularity: Scientific containers for mobility of compute. PLoS One. 2017;12(5):e0177459. doi:10.1371/journal.pone.0177459

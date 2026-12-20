@@ -149,13 +149,26 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("--report-tmpdir", result.stderr)
 
+    def test_docker_reports_use_engine_image_from_any_directory(self):
+        from engine.docker_images import image_name
+
+        with tempfile.TemporaryDirectory() as d:
+            docker = Path(d) / "docker"
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(["bash", ROOT / "run_batch_reports.sh", "--profile", "docker", "--check"],
+                                    cwd=d, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = result.stdout.splitlines()
+            self.assertEqual(args[-4:], [image_name("reports"), "python3", str(ROOT / "bin/batch_reports.py"), "--check"])
+            self.assertIn("--pull=never", args)
+
     def test_conda_registry_and_stale_cache(self):
         with tempfile.TemporaryDirectory(dir=Path.home()) as d:
             home = Path(d)
-            cache = home / "cache"
-            stale = cache / "env-old"
+            stale = home / "miniconda3/envs/tb-lite-reports"
             selected = home / "other disk/env-current"
-            put(stale / "conda-meta/history", "/reports/tb_platform_tables/environment.yml")
             put(stale / "bin/python", "#!/bin/sh\nexit 1\n")
             (stale / "bin/python").chmod(0o755)
             put(home / ".conda/environments.txt", f"{selected}\n")
@@ -163,7 +176,7 @@ class SchedulerTest(unittest.TestCase):
                 put(selected / f"conda-meta/{package}-1.json", "{}")
             put(selected / "bin/python", '#!/bin/sh\necho "registry python"\n')
             (selected / "bin/python").chmod(0o755)
-            env = dict(os.environ, HOME=d, NXF_CONDA_CACHEDIR=str(cache), TB_LITE_REPORT_CONDA="")
+            env = dict(os.environ, HOME=d, TB_LITE_REPORT_CONDA="")
             cmd = ["bash", ROOT / "run_batch_reports.sh", "--profile", "conda", "--check"]
             result = subprocess.run(cmd, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
