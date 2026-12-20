@@ -735,6 +735,13 @@ def process_batch_json(path_str):
         raise RuntimeError(f"Failed to process {path}: {exc}") from exc
 
 
+def _platform_row(row: Dict[Tuple[str, str], str]) -> Dict[Tuple[str, str], str]:
+    # The Platform's collection and search vocabulary uses Sensitive (TB-Profiler 6).
+    if row[DR_TYPE_COL] == "Susceptible":
+        return {**row, DR_TYPE_COL: "Sensitive"}
+    return row
+
+
 def write_batch_workbooks(paths, genbank, jobs, platform, general):
     """One pass over the JSON files for the three published Excel layouts."""
     status(20, "подготовка Excel")
@@ -745,8 +752,8 @@ def write_batch_workbooks(paths, genbank, jobs, platform, general):
         SummaryWorkbookWriter(general / "drug_resist.xlsx", False, streaming=True),
     ]
     for i, (sample, regular, extended) in enumerate(progress(rows, len(paths), 20, 85, "JSON"), 1):
-        writers[0].write_record(i, sample, regular)
-        writers[1].write_record(i, sample, extended)
+        writers[0].write_record(i, sample, _platform_row(regular))
+        writers[1].write_record(i, sample, _platform_row(extended))
         writers[2].write_record(i, sample, extended)
     for i, writer in enumerate(writers):
         status(85 + i * 5, f"упаковка Excel {i + 1}/3")

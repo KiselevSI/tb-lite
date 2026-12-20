@@ -3,6 +3,7 @@ import csv
 import gzip
 import importlib.util
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -479,6 +480,31 @@ class SyntheticReports(unittest.TestCase):
             self.assertEqual(actual.auto_filter.ref, expected.auto_filter.ref)
             actual.parent.close()
             expected.parent.close()
+
+    def test_platform_dr_type_alias_preserves_general_report(self):
+        import openpyxl
+        from profiler_parser import write_batch_workbooks
+
+        labels = ["Susceptible", "Sensitive", "Other"]
+        paths = []
+        for i, label in enumerate(labels):
+            path = self.root / f"S{i}.results.json"
+            put(path, json.dumps({"drtype": label}))
+            paths.append(path)
+        general = self.out / "general"
+        for directory in (self.platform, general):
+            directory.mkdir(parents=True, exist_ok=True)
+        write_batch_workbooks(paths, self.root / "assets/h37rv.gbk", 1, self.platform, general)
+        for directory, name, first, expected in (
+            (self.platform, "drug_resist.xlsx", 2, ["Sensitive", "Sensitive", "Other"]),
+            (self.platform, "drug_resist_and_uncertain.xlsx", 2, ["Sensitive", "Sensitive", "Other"]),
+            (general, "drug_resist.xlsx", 3, labels),
+        ):
+            book = openpyxl.load_workbook(directory / name, read_only=True)
+            try:
+                self.assertEqual([row[2] for row in book.active.iter_rows(min_row=first, values_only=True)], expected)
+            finally:
+                book.close()
 
     def snapshot(self):
         import openpyxl
