@@ -23,6 +23,15 @@ WGS *Mycobacterium tuberculosis* на H37Rv (`assets/h37rv.fa`, хромосом
 
 ## Конфигурация
 
+`engine/version_picker.py` читает `config/conda-versions.yaml` и раскрывает
+`--conda-versions FILE` в пины по средам и SHA базы. В состоянии запуска это
+`conda.version_profile`. Его читают `engine/provision.py` и `engine/scientific/tbdb.py`. Выбор TBDB
+проверяется по major-версии TB-Profiler. Для 6.6.3–6.6.5 передаётся приватный
+каталог плоской базы, начиная с 6.6.6 используется каталог с `variables.json`.
+Терминальное меню `tb-lite.sh versions` и вкладка «Выбор версий Conda» в
+[HTML-карте](../../PIPELINE_MAP.html#conda-versions) используют один каталог.
+[Штатный профиль](../../examples/conda-versions/default.yaml).
+
 Для Conda ISMapper 2.0.2 штатные версии Python 3.9.23, SAMtools/HTSlib 1.23 и вспомогательных инструментов закреплены в `environments/conda/ismapper/environment.yaml`. `engine/environments.py` проверяет ответ SAMtools из этого префикса до начала задач и записывает путь, хеш и версию в метаданные.
 
 `engine/spotyping_runtime.py` проверяет активный Python 2.7 и исполняемость SpoTyping 2.1; для стандартного Conda-рецепта выбирает `blastn/makeblastdb` отдельного префикса `spotyping/blast.yaml`. Среда попадает в fingerprint; локальный и Docker-адаптеры сохраняют собственную раскладку.
@@ -33,7 +42,7 @@ WGS *Mycobacterium tuberculosis* на H37Rv (`assets/h37rv.fa`, хромосом
 
 `engine/scheduler.py` резервирует суммарные CPU/RAM/max-jobs для научных и отчётных задач; сохраняет maxForks и рост RAM BWA_INDEX/FreeBayes по attempt. `executor.py`/`worker.py` удерживают lock и управляют группами процессов. `environments.py` фиксирует Docker image ID, Conda metadata и local executable hashes. `provision.py` создаёт Conda-среды из `environments/conda/*/environment.yaml`: общий `~/.cache/tb-lite/conda` по умолчанию, `--conda-cache run` внутри outdir или явный `--conda-cache-dir`. Рецепт/платформа задают ключ; flock, две попытки, timeout, журналы и атомарный ready receipt защищают повторное использование. Prefix не перемещается; очистка батчей кэш сред не затрагивает. `--prepare-environments` выполняет только подготовку; `--check`/plan/config остаются без установки. Явные conda_prefix сохраняют прежний режим. Сеть Docker включена только у SRA download tasks; `build-docker-images.sh` сохранён, pull/build остаются отдельными действиями.
 
-`engine/scientific/tbdb.py` готовит отдельную tbdb из commit `13b6ed451a796bacd75320cd59acac788826a891` для local/Conda, проверяет metadata/файлы и передаёт `--external_db`. `--profiler-db` задаёт уже подготовленную базу этого commit; её SHA-256 входят в fingerprint. `verify_tbdb.py` проверяет commit фактического JSON до публикации; Docker без внешней базы проверяется именно на этом шаге. Конфигурация и запись запуска сохраняются до подготовки, чтобы сбой установки можно было продолжить через resume. Подробности — [окружения](../../environments/README.md).
+`engine/scientific/tbdb.py` готовит отдельную tbdb из commit `13b6ed451a796bacd75320cd59acac788826a891` по умолчанию для local/Conda, проверяет metadata/файлы и передаёт `--external_db`. `--profiler-db` задаёт уже подготовленную базу этого commit; её SHA-256 входят в fingerprint. `verify_tbdb.py` проверяет commit фактического JSON до публикации; Docker без внешней базы проверяется именно на этом шаге. Конфигурация и запись запуска сохраняются до подготовки, чтобы сбой установки можно было продолжить через resume. Подробности — [окружения](../../environments/README.md).
 
 Все этапы научного приложения получают в `engine/scientific/graph.py` фиксированные `error_strategy=retry_terminate`, `max_retries=1`: две попытки всего, затем остановка с ошибкой, включая границы батчей. Глобальные error-strategy/max-retries применяются к generic demo/custom DAG. `scientific/sra.py` вызывает prefetch один раз за попытку и не повторяет curl внутри неё. Биологические skips сохранены. Без `--publish-intermediates` SRA находятся в `.tb-lite/cache/<run>/<task>/data/<accession>/` до очистки батча; выбор `sra` публикует `sra/<sample>/*.sra`, `bam` — dedup BAM/BAI в `bam/<sample>/` и BAM ISMapper. ISMapper через `collect_files.py` публикуется плоско в `is6110/<sample>/`, коллизия имён отклоняется. RD публикует только два TSV.
 

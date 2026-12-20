@@ -2,12 +2,21 @@
 <style>
 :root{--ink:#172e31;--sub:#526a6b;--line:#cddad4;--teal:#086956;--wash:#e6f4eb;--paper:#fbfcf8;--gold:#805916;--mono:ui-monospace,"DejaVu Sans Mono",monospace;font:15px/1.48 system-ui,sans-serif;color:var(--ink);background:#eff3ed}*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit;color:inherit}button,select{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #2187b0;outline-offset:2px}button{background:white;border:1px solid var(--line);border-radius:8px;padding:7px 11px}button:hover,.link:hover{background:#e8f4ec}button:disabled{opacity:.55;cursor:default}input,select{border:1px solid #acbdb6;border-radius:8px;background:#fff;padding:8px 10px;max-width:100%}select{font-weight:550}a{color:var(--teal);text-underline-offset:3px}code,.mono{font: .9em var(--mono);overflow-wrap:anywhere}pre{background:#172d32;color:#e3f8ed;border-radius:10px;padding:14px;overflow:auto;line-height:1.55;font:13px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,4vw,47px);letter-spacing:-.05em;line-height:1.15}h2{font-size:26px;letter-spacing:-.035em;line-height:1.2}h3{font-size:16px;margin:12px 0 7px}small,.muted{color:var(--sub)}header{background:#13393a;color:#fff;border-bottom:5px solid #87c7a2}.wrap{max-width:1480px;padding:0 clamp(12px,3vw,48px);margin:auto}.mast{display:flex;align-items:center;gap:14px;padding-top:21px;padding-bottom:18px;border-bottom:1px solid #39605d}.brand{font-weight:760;letter-spacing:.02em}.mark{display:flex;align-items:center;gap:3px}.mark i{width:3px;background:#a0e5ba;border-radius:3px;height:12px}.mark i:nth-child(2){height:25px}.mark i:nth-child(3){height:17px}.rev{margin-left:auto;color:#b9d3c9;font:12px var(--mono)}.hero{padding-block:22px 26px;display:flex;align-items:end;justify-content:space-between;gap:16px}.hero p{color:#c0d8cf;margin-top:8px}.toolbar{display:flex;gap:16px;flex-wrap:wrap;padding:16px 0 10px}.field{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;font-size:12px;color:var(--sub)}.field select,.field input{font-size:14px;color:var(--ink)}nav{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:8px 0 18px}nav button{border:0;border-bottom:3px solid transparent;background:transparent;border-radius:0;color:var(--sub);padding:11px 16px;font-weight:650}nav button.active{border-color:var(--teal);color:var(--teal)}.layout{display:grid;grid-template-columns:minmax(210px,27%) minmax(0,1fr);gap:16px;align-items:start}.panel{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:clamp(14px,2vw,26px);min-width:0}.sidebar{padding:14px}.sidebar input[type=search]{width:100%;margin-bottom:9px}.sidebar label,.small{font-size:13px}.groups{max-height:72vh;overflow:auto;scrollbar-width:thin;margin-top:10px}.groups h3{font-size:12px;letter-spacing:.035em;color:var(--sub);margin:14px 0 6px}.groups button{display:flex;align-items:center;justify-content:space-between;gap:6px;border:0;text-align:left;width:100%;padding:6px 9px;background:transparent;font-size:13px}.groups button.active{background:#d7ecdf;color:#075341;box-shadow:inset 3px 0 var(--teal)}.groups button:hover{background:var(--wash)}.nodeid{display:block;font:10px/1.5 var(--mono);color:var(--sub)}.dot{width:7px;height:7px;border-radius:50%;background:#c59b54;flex:none}.eyebrow{font:12px var(--mono);color:var(--teal);margin-bottom:7px}.pills,.links{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.pills{margin-top:11px}.pill{border-radius:20px;background:#e6ece8;color:#34514d;font-size:12px;padding:3px 9px}.pill.gold{background:#f6e8cd;color:#745216}.pill.green{background:var(--wash);color:var(--teal)}.flow{display:grid;grid-template-columns:1fr 22px 1.15fr 22px 1fr;align-items:center;gap:5px;background:#eef4ee;border:1px solid var(--line);padding:14px;border-radius:10px;margin:14px 0}.box{min-width:0}.box strong{font:12px var(--mono);display:block;color:var(--sub);margin-bottom:5px}.box.center{background:#175a4f;color:white;border-radius:9px;padding:12px;text-align:center}.box.center strong{color:#ddf6e7}.edge{color:var(--teal);text-align:center}.link{font:12px var(--mono);padding:4px 7px;max-width:100%;overflow-wrap:anywhere}.twins{display:grid;grid-template-columns:1fr 1fr;gap:20px}.datum{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}.datum dt{color:var(--sub);font-size:12px}.datum dd{margin:2px 0;font-size:14px;overflow-wrap:anywhere}.notice{border-left:3px solid #be9047;padding:8px 13px;background:#faf3e6;margin:13px 0;color:#624a28;font-size:14px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px;margin:8px 0}td,th{padding:8px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--sub);font-weight:650}tbody tr:last-child td{border-bottom:0}.tools{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin:14px 0}details{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}summary{cursor:pointer;font-weight:600}.foot{padding:18px 0 30px;font-size:12px;color:var(--sub)}.optrow{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(110px,.9fr) minmax(55px,.6fr);gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:7px 0}.optrow input,.optrow select{width:100%;font-size:13px}.audit-split{display:grid;grid-template-columns:minmax(200px,1fr) minmax(260px,1.2fr);gap:24px}.audit-split .summary{background:#f0f5ef;border-radius:10px;padding:14px}.n{font-variant-numeric:tabular-nums}.svgwrap{overflow:auto;max-height:62vh;border:1px solid var(--line);border-radius:9px;background:#fafbf8;margin:12px 0}.svgwrap svg{display:block}.node{cursor:pointer}.node text{font:11px var(--mono);fill:#17473b}.node rect{fill:#fff;stroke:#aec4b7}.node:hover rect,.node:focus rect{fill:#d7ecdf;stroke:#126557}.message{color:#994315}.inline{font-size:13px;overflow-wrap:anywhere}.help{font-size:13px;color:var(--sub);margin-top:7px}
 @media(max-width:800px){.layout{grid-template-columns:1fr}.groups{max-height:160px}.hero{align-items:start}.toolbar{gap:7px}.field select{max-width:100%}.audit-split{grid-template-columns:1fr}.panel{padding:15px}}@media(max-width:540px){.twins{grid-template-columns:1fr;gap:0}.flow{grid-template-columns:1fr}.edge{transform:rotate(90deg)}.rev{font-size:10px}nav button{padding:8px}.optrow{grid-template-columns:minmax(0,1fr) 97px 63px;gap:4px}.optrow code{font-size:11px}.toolbar .field{flex:1;min-width:140px}}
+.toolbar[hidden]{display:none}.version-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px;margin:18px 0}
+.version-grid select{width:100%}.version-actions{display:flex;gap:10px;flex-wrap:wrap}
+.version-actions button[type=submit]{background:var(--teal);color:white}
 </style></head>
 <body><header><div class="wrap"><div class="mast"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand">TB-Lite</span><span class="rev" id="revision"></span></div><div class="hero"><div><h1>Карта пайплайна</h1><p>Научные модули, зависимости и версии программ</p></div></div></div></header>
 <main class="wrap"><div class="toolbar"><label class="field">Режим<select id="scenario"></select></label><label class="field">Профиль и настройки<select id="policy"><option value="base">Conda · по умолчанию</option><option value="policy">Conda · examples/tools.yaml</option><option value="docker">Docker · фиксированные пакеты</option><option value="local">Local · PATH</option></select></label></div><p class="help" id="scenarioNote"></p>
-<nav aria-label="Разделы"><button data-tab="modules">Модули</button><button data-tab="graph">Полный граф</button><button data-tab="versions">Аудит версий</button><button data-tab="options">Параметры</button></nav>
+<nav aria-label="Разделы"><button data-tab="modules">Модули</button><button data-tab="graph">Полный граф</button><button data-tab="versions">Аудит версий</button><button data-tab="conda-versions">Выбор версий Conda</button><button data-tab="options">Параметры</button></nav>
 <section id="modules"><div class="layout"><aside class="panel sidebar"><label class="field">Поиск модулей<input type="search" id="search" placeholder="Например, samtools"></label><label><input id="complex" type="checkbox"> Совместные и внутренние вызовы</label><div class="groups" id="groups"></div></aside><article class="panel" id="inspector" aria-live="polite"></article></div></section>
 <section id="graph" class="panel" hidden></section><section id="versions" class="panel" hidden></section><section id="options" class="panel" hidden></section>
+<section id="conda-versions" class="panel" hidden>
+<h2>Версии для запуска в Conda</h2>
+<p>Выберите версии и скачайте профиль. Для запуска добавьте <code>--profile conda --conda-versions conda-versions.local.yaml</code>.</p>
+<form id="version-form"><div id="version-fields" class="version-grid"></div>
+<div class="version-actions"><button type="submit">Скачать YAML</button><button type="reset">Вернуть штатные версии</button></div></form>
+</section>
 <footer class="foot">Снимок научных режимов собственного движка. Вершина объединяет одноимённые задачи разных образцов и батчей. <a href="docs/engine/tool-settings.md">Правила версий и параметров</a> · <a href="engine/scientific/graph.py">Исходный граф</a></footer>
 <noscript>Для переключения режимов и просмотра модулей включите JavaScript в браузере.</noscript></main>
 <script type="application/json" id="data">@@DATA@@</script>
@@ -122,10 +131,55 @@ function preview(){
  $('#yaml').textContent=issues.length?'Проверьте значение '+issues.join(', '):lines.length?'options:\n  '+optProg+':\n'+lines.join('\n'):'options: {}';
  $('#argv').textContent=issues.length?'—':args.map(a=>/\s/.test(a)?JSON.stringify(a):a).join(' ')||'Опции опущены'
 }
+function initVersionForm() {
+ const fields = $('#version-fields');
+ for (const [name, entry] of Object.entries(D.version_catalog)) {
+   const label = document.createElement('label');
+   label.className = 'field';
+   label.textContent = name === 'tbdb' ? 'TBDB' : name;
+   const select = document.createElement('select');
+   select.name = name;
+   for (const version of new Set([entry.default, ...entry.versions])) {
+     const text = entry.dates ? version.slice(0, 8) + ' · ' + entry.dates[version].slice(0, 10) : version;
+     const baseline = version === entry.default;
+     select.add(new Option(text + (baseline ? ' · штатная' : ''), version, baseline, baseline));
+   }
+   label.append(select);
+   fields.append(label);
+ }
+ const profiler = fields.querySelector('[name="tb-profiler"]');
+ const db = fields.querySelector('[name="tbdb"]');
+ function syncDatabase() {
+   const major = profiler.value.split('.')[0];
+   for (const option of db.options) {
+     option.disabled = D.version_catalog.tbdb.profiler_major[option.value] !== major;
+     option.hidden = option.disabled;
+   }
+   if (db.selectedOptions[0].disabled) {
+     db.value = Array.from(db.options).find(option => !option.disabled).value;
+   }
+ }
+ profiler.addEventListener('change', syncDatabase);
+ $('#version-form').addEventListener('reset', () => queueMicrotask(syncDatabase));
+ syncDatabase();
+ $('#version-form').onsubmit = event => {
+   event.preventDefault();
+   const lines = Array.from(new FormData(event.currentTarget), ([name, value]) => name + ': ' + JSON.stringify(value));
+   const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type: 'text/yaml;charset=utf-8'}));
+   const download = document.createElement('a');
+   download.href = url;
+   download.download = 'conda-versions.local.yaml';
+   download.click();
+   setTimeout(() => URL.revokeObjectURL(url), 1000);
+ };
+}
+initVersionForm();
 function show(next){
  tab=next;
+ document.querySelector('.toolbar').hidden = tab === 'conda-versions';
+ $('#scenarioNote').hidden = tab === 'conda-versions';
  $('#scenarioNote').textContent=scenarioNotes[scenario.value]+' Модулей в этом графе: '+Object.keys(current()).length+'.';
- for(const id of ['modules','graph','versions','options'])$('#'+id).hidden=id!==tab;
+ for(const id of ['modules','graph','versions','options','conda-versions'])$('#'+id).hidden=id!==tab;
  document.querySelectorAll('[data-tab]').forEach(el=>{el.classList.toggle('active',el.dataset.tab===tab);el.setAttribute('aria-current',el.dataset.tab===tab?'page':'false')});
  if(tab==='modules'){list();inspect()}if(tab==='graph')graphView();if(tab==='versions')versions();if(tab==='options')options()
 }
@@ -141,5 +195,5 @@ scenario.onchange=change;policy.onchange=change;$('#search').oninput=filterList;
 document.addEventListener('click',e=>{const el=e.target.closest('[data-tab],[data-pick],[data-node],[data-pkg],[data-opt],[data-audit]');if(!el)return;
  if(el.hasAttribute('data-audit')){pkg=el.dataset.audit;vsearch='';onlyDiff=false;show('versions')}else if(el.hasAttribute('data-node'))go(el.dataset.node);else if(el.hasAttribute('data-pick')){selected=el.dataset.pick;list();inspect()}else if(el.hasAttribute('data-tab'))show(el.dataset.tab);else if(el.hasAttribute('data-pkg')){pkg=el.dataset.pkg;versionList()}else if(el.hasAttribute('data-opt')){optProg=el.dataset.opt;show('options')}
 });document.addEventListener('keydown',e=>{if(e.target.matches('g[data-node]')&&['Enter',' '].includes(e.key)){e.preventDefault();go(e.target.dataset.node)}});
-show('modules');
+show(location.hash === '#conda-versions' ? 'conda-versions' : 'modules');
 </script></body></html>

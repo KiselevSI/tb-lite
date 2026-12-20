@@ -46,7 +46,7 @@ Singularity/Apptainer, SLURM и Kubernetes в новом движке пока �
 команде выбранного режима, подготавливает только среды, без анализа образцов
 и без скачивания чтений SRA. `--check` проверяет уже подготовленные среды.
 
-Для local/Conda автоматически готовится tbdb `13b6ed45`, как в сравнённом старом
+По умолчанию для local/Conda готовится tbdb `13b6ed45`, как в сравнённом старом
 запуске. Для Docker доступна внешняя база через `--profiler-db /path/to/tbdb`;
 без неё используется база образа. Commit фактического результата проверяется,
 при несовпадении этап завершается ошибкой. Подробности —
@@ -320,11 +320,27 @@ S переключает панель и историю терминала дл�
 | `--keep-temp` | Выключен | Сохранить временные данные |
 | `--dry-run`, `--print-config`, `--check` | — | План, итоговые настройки, проверка готовых сред |
 
-Для версий Conda и аргументов программ добавьте к обычной команде
-`--tools-config tools.yaml`. Например, `options.freebayes` позволяет изменить
-`--min-base-quality`, добавить `--min-alternate-count` или убрать опцию через
-`null`. Без файла используются прежние параметры. [Примеры YAML, поддержанные
-опции и аудит версий](docs/engine/tool-settings.md).
+### Как поменять версии в Conda
+
+Откройте [карту пайплайна](PIPELINE_MAP.html#conda-versions), выберите вкладку
+**Выбор версий Conda** и скачайте YAML. Его также можно создать и редактировать
+из терминала:
+
+```bash
+./tb-lite.sh versions
+./tb-lite.sh versions --set fastp=1.4.0 picard=3.5.0
+./tb-lite.sh --workflow wgs --profile conda --conda-versions conda-versions.local.yaml \
+  --sra-ids sra_ids.txt --outdir results_versions --max-cpus 12 --max-memory 24GB
+```
+
+Команда `./tb-lite.sh versions --reset` возвращает все штатные версии в локальном
+профиле, включая TBDB. Для одной программы используйте, например,
+`./tb-lite.sh versions --set fastp=default`. В браузере та же операция доступна
+кнопкой **Вернуть штатные версии**. Для скачанного файла укажите его путь после
+`--conda-versions`. [Готовые профили](examples/conda-versions/) · [Штатный набор](examples/conda-versions/default.yaml).
+
+Аргументы программ и ручные пины по-прежнему задаёт `--tools-config tools.yaml`.
+[Правила выбора версий и параметров](docs/engine/tool-settings.md).
 
 Настройки YAML и ресурсы отдельных программ — в [руководстве движка](docs/engine/README.md).
 Справка текущего CLI: `./tb-lite.sh --help`.

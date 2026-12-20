@@ -175,6 +175,7 @@ def main():
     payload = dict(meta=meta,reports=reports,scenarios=scenarios,recipes=recipes,
         images={n:e.get('image') for n,e in ENVIRONMENTS.items()},
         docker_versions={n:package_versions(n) for n in ENVIRONMENTS if n!='host'},
+        version_catalog=read_yaml(ROOT / 'config/conda-versions.yaml'),
         snapshot=version_snapshot, policy=read_yaml(ROOT/'examples/tools.yaml'),
         options={k:{opt:[t.__name__,v] for opt,(t,v) in opts.items()} for k,opts in OPTIONS.items()},
         revision=revision)
