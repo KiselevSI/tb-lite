@@ -18,6 +18,15 @@ def dependencies(task, tasks, *ops):
             (not ops or tasks[key].module['adapter'] in ops)]
 
 
+def fastqc_report_name(path):
+    """Include the mate in the displayed FastQC name, even for IDs ending in _1 or _2."""
+    sample = path.parent.name
+    for suffix, label in (('_fastqc.zip', 'SE'), ('_1_fastqc.zip', 'R1'), ('_2_fastqc.zip', 'R2')):
+        if path.name == sample + suffix:
+            return f'{sample} [{label}]_fastqc.zip'
+    return path.name
+
+
 def files(task, pattern):
     result = set()
     for name in ('data', 'public'):
@@ -593,11 +602,20 @@ def cohort_script(b):
         paths = sorted(set(path for name in ('wgs', 'alignment', 'fastp', 'fastqc', 'samples', 'samtools', 'flagstat', 'kraken_reports')
                            for path in sources[name]))
         b.cmd('mkdir', 'multiqc_inputs')
+        fastqc_paths = set(sources['fastqc'])
         for i, path in enumerate(paths):
             directory = f'multiqc_inputs/{i}'
             b.cmd('mkdir', directory)
-            b.link(path, directory + '/' + Path(path).name)
+            filename = (fastqc_report_name(Path(path)) if task.module.get('qc_overview') and path in fastqc_paths
+                        else Path(path).name)
+            b.link(path, directory + '/' + filename)
         args = ['--config', p['multiqc_config']] if p['multiqc_config'] else []
+        if task.module.get('qc_overview'):
+            overview_inputs = task.work / '.engine/multiqc-overview.json'
+            atomic_json(overview_inputs, {name: sources[name] for name in ('wgs', 'flagstat')})
+            overlay = '.engine/multiqc-header.yaml'
+            b.cmd('python3', ROOT / 'bin/multiqc_overview.py', overview_inputs, overlay)
+            args.extend(['--config', overlay])
         b.cmd('multiqc', '--force', '--title', 'TB-Lite QC', *args, '.')
         b.collect('*.html', 'public/multiqc')
         b.collect('*_data', 'public/multiqc')

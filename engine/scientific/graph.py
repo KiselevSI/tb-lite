@@ -46,6 +46,9 @@ def build(config):
                     scope='item' if item in items else 'cohort', join=join,
                     condition=condition, external=[p[k] for k in assets if p[k]],
                     max_forks=2 if op == 'kraken' else 6 if gib == 8 else 12, **extra)
+        if op == 'multiqc' and p['multiqc_config'] == str(ROOT / 'assets/multiqc/multiqc_config.yaml'):
+            spec['qc_overview'] = True
+            spec['code'] = [*code, 'bin/multiqc_overview.py', 'assets/multiqc/tb-lite.css']
         program = ADAPTER_PROGRAM.get(op)
         if program:
             spec['tool_args'] = arguments(program, config['tools']['options'].get(program, {}))

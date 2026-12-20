@@ -4,8 +4,6 @@ import argparse
 import re
 from pathlib import Path
 
-import pandas as pd
-
 from report_io import ordered_map, progress, status
 
 
@@ -97,14 +95,14 @@ def merge_inputs(cli_items: list[str], list_path: str | None) -> list[str]:
 
 
 def parse_picard(path: Path) -> dict:
-    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    header_idx = next((idx for idx, line in enumerate(lines) if line.startswith("GENOME_TERRITORY\t")), None)
-    if header_idx is None or header_idx + 1 >= len(lines):
+    # The metrics row precedes a potentially large per-depth histogram.
+    with path.open(encoding="utf-8") as stream:
+        lines = (text for line in stream if (text := line.strip()))
+        header = next((line for line in lines if line.startswith("GENOME_TERRITORY\t")), None)
+        values = next(lines, None)
+    if not header or not values:
         return {}
-
-    header = lines[header_idx].split("\t")
-    values = lines[header_idx + 1].split("\t")
-    row = dict(zip(header, values))
+    row = dict(zip(header.split("\t"), values.split("\t")))
     sample = strip_suffix(
         path.name,
         [
@@ -166,6 +164,8 @@ def read_metrics(entries, parser, threads):
 
 
 def main():
+    import pandas as pd
+
     args = parse_args()
     rows: dict[str, dict] = {}
     for items, manifest, parser, label, start, end in (
