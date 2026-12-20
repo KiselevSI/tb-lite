@@ -201,7 +201,9 @@ elif name == 'tb-profiler':
     prefix = option('--prefix')
     database = json.loads((Path(option('--external_db')) / 'variables.json').read_text())
     put('results/' + prefix + '.results.json', json.dumps({'drtype': 'test', 'pipeline': {'db_version': database['version']}}))
-    put('vcf/' + prefix + '.targets.vcf.gz', vcf([prefix]))
+    put('vcf/' + prefix + '.vcf.gz', vcf([prefix]))
+    assert '--no_clean' in args
+    put(Path(option('--temp')) / 'fixture-uuid.targets_for_profile.vcf.gz', vcf([prefix]))
 elif name == 'ismap':
     sid = sample(args[args.index('--reads') + 1]).removesuffix('_R1')
     put(f'results/{sid}/{sid}__REF_table.txt', 'header\n')

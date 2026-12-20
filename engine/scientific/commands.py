@@ -460,8 +460,8 @@ def genotype_script(b):
             db_args = ['--db_dir', database['path'], '--external_db', str(Path(database['path']) / 'tbdb')]
         elif database.get('path'):
             db_args = ['--external_db', database['path']]
-        b.cmd('tb-profiler', 'profile', '--threads', n, '--bam', name, '--prefix', s, '--txt', '--call_whole_genome',
-              *db_args)
+        b.cmd('bash', ROOT / 'engine/scientific/profile_with_targets.sh', s,
+              '--threads', n, '--bam', name, '--txt', '--call_whole_genome', *db_args)
         b.required('results/' + s + '.results.json')
         b.cmd('python', ROOT / 'engine/scientific/verify_tbdb.py', 'results/' + s + '.results.json', database['commit'])
         b.collect('vcf', f'public/tb-profiler/drug-resist/{s}')
