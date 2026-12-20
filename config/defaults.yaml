@@ -3,6 +3,7 @@ stage_file: stages/demo.yaml
 profile: local
 conda:
   cache: shared
+  version_profile: {}
   cache_dir: null
   executable: conda
   timeout: 3600

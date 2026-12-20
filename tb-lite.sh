@@ -2,6 +2,11 @@
 # Preserve the report-only CLI while routing explicit engine runs to Python.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ "${1:-}" == versions ]]; then
+    shift
+    export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+    exec "${TB_LITE_ENGINE_PYTHON:-python3}" -B -m engine.version_picker "$@"
+fi
 engine=0
 reports=0
 status=0
@@ -12,7 +17,7 @@ original=("$@")
 while (($#)); do
     case "$1" in
         --reports-only) reports=1; shift ;;
-        --workflow|--workflow=*|--tools-config|--tools-config=*|--input-mode|--config|--input|--machine-profile|--print-config|--version|--max-cpus|--max-memory|--max-jobs|--min-free-disk|--error-strategy|--max-retries|--keep-temp|--skip-reports)
+        --workflow|--workflow=*|--conda-versions|--conda-versions=*|--tools-config|--tools-config=*|--input-mode|--config|--input|--machine-profile|--print-config|--version|--max-cpus|--max-memory|--max-jobs|--min-free-disk|--error-strategy|--max-retries|--keep-temp|--skip-reports)
             engine=1; args+=("$1"); shift ;;
         --config=*|--input=*|--machine-profile=*|--max-cpus=*|--max-memory=*|--max-jobs=*)
             engine=1; args+=("$1"); shift ;;

@@ -43,10 +43,15 @@ def read_yaml(path):
     return data
 
 
-def merge(base, update):
+def merge(base, update, path=()):
     result = copy.deepcopy(base)
     for key, value in update.items():
-        result[key] = merge(result[key], value) if isinstance(value, dict) and isinstance(result.get(key), dict) else copy.deepcopy(value)
+        field = (*path, key)
+        # A generated Conda selection replaces the preceding one on resume.
+        if field != ('conda', 'version_profile') and isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = merge(result[key], value, field)
+        else:
+            result[key] = copy.deepcopy(value)
     return result
 
 
@@ -72,7 +77,7 @@ def _keys(data, template, prefix=""):
     for key, value in data.items():
         if key not in template:
             raise ConfigError(f"Неизвестная настройка: {prefix}{key}")
-        if isinstance(template[key], dict) and key not in ("settings", "environments") and prefix + key not in ('pipeline.resources', 'tools.versions', 'tools.environment_versions', 'tools.options'):
+        if isinstance(template[key], dict) and key not in ("settings", "environments") and prefix + key not in ('conda.version_profile', 'pipeline.resources', 'tools.versions', 'tools.environment_versions', 'tools.options'):
             if not isinstance(value, dict):
                 raise ConfigError(f"{prefix}{key}: ожидается mapping")
             _keys(value, template[key], f"{prefix}{key}.")

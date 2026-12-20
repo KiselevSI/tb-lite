@@ -455,8 +455,13 @@ def genotype_script(b):
             b.collect(q(name) + ' ' + q(name + '.bai'), 'products')
             return
         database = b.environment['tbdb']
+        db_args = []
+        if database.get('flat'):
+            db_args = ['--db_dir', database['path'], '--external_db', str(Path(database['path']) / 'tbdb')]
+        elif database.get('path'):
+            db_args = ['--external_db', database['path']]
         b.cmd('tb-profiler', 'profile', '--threads', n, '--bam', name, '--prefix', s, '--txt', '--call_whole_genome',
-              *(['--external_db', database['path']] if database.get('path') else []))
+              *db_args)
         b.required('results/' + s + '.results.json')
         b.cmd('python', ROOT / 'engine/scientific/verify_tbdb.py', 'results/' + s + '.results.json', database['commit'])
         b.collect('vcf', f'public/tb-profiler/drug-resist/{s}')

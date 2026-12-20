@@ -23,6 +23,7 @@ def parser():
         epilog='Отчёты: ./tb-lite.sh --reports-only --help. --profile задаёт среду; --machine-profile задаёт бюджет машины.')
     for flag in ('input', 'outdir', 'config'):
         p.add_argument('--' + flag)
+    p.add_argument('--conda-versions', metavar='YAML', help='Выбор версий программ и TBDB. Меню: ./tb-lite.sh versions')
     p.add_argument('--tools-config', metavar='YAML', help='Отдельные options, versions и environment_versions научных программ')
     p.add_argument('--workflow', choices=('wgs', 'annotation', 'matrix', 'reports', 'snp-db', 'demo', 'custom'))
     p.add_argument('--input-mode', '--input_mode', choices=('fastq', 'sra'))
@@ -92,6 +93,9 @@ def configuration(args):
     overrides = {}
     if args.tools_config:
         overrides['tools'] = read_yaml(args.tools_config)
+    if args.conda_versions:
+        from .version_picker import compile_profile
+        overrides['conda'] = {'version_profile': compile_profile(read_yaml(args.conda_versions))}
     mapping = {'max_cpus': ('resources', 'max_cpus'), 'max_memory': ('resources', 'max_memory'),
                'max_jobs': ('resources', 'max_jobs'), 'min_free_disk': ('storage', 'min_free_disk'),
                'keep_temp': ('storage', 'keep_temp'), 'error_strategy': ('errors', 'strategy'),

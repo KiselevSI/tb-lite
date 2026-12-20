@@ -62,7 +62,7 @@ def validate_options(options):
 
 def validate_versions(versions):
     for package, version in versions.items():
-        if not re.fullmatch(r'[a-z0-9][a-z0-9._-]*', package) or not isinstance(version, str) or not re.fullmatch(r'[A-Za-z0-9]+(?:[._+-][A-Za-z0-9]+)*', version):
+        if not isinstance(package, str) or not re.fullmatch(r'[a-z0-9][a-z0-9._-]*', package) or not isinstance(version, str) or not re.fullmatch(r'[A-Za-z0-9]+(?:[._+-][A-Za-z0-9]+)*', version):
             raise ConfigError(f'Некорректный пин Conda: {package}={version!r}; нужна точная версия в кавычках')
 
 
@@ -77,3 +77,22 @@ def validate(config):
         if env not in config['environments'] or not isinstance(versions, dict):
             raise ConfigError(f'tools.environment_versions.{env}: неизвестное окружение или неверный mapping')
         validate_versions(versions)
+
+    profile = config['conda']['version_profile']
+    if not isinstance(profile, dict) or set(profile) - {'packages', 'tbdb'}:
+        raise ConfigError('conda.version_profile: ожидаются packages и/или tbdb')
+    packages = profile.get('packages', {})
+    if not isinstance(packages, dict):
+        raise ConfigError('conda.version_profile.packages: ожидается mapping')
+    for name, pins in packages.items():
+        if name not in config['environments'] or not isinstance(pins, dict):
+            raise ConfigError(f'Некорректная среда в профиле версий Conda: {name}')
+        validate_versions(pins)
+    if 'tbdb' in profile and not (isinstance(profile['tbdb'], str) and re.fullmatch('[0-9a-f]{40}', profile['tbdb'])):
+        raise ConfigError('Версия TBDB должна быть полным Git SHA')
+    owners = set(packages)
+    if 'tbdb' in profile:
+        owners.add('profiler')
+    for name in owners:
+        if config['environments'].get(name, {}).get('profile', config['profile']) != 'conda':
+            raise ConfigError(f'{name}: --conda-versions требует профиль conda')

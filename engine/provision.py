@@ -213,7 +213,9 @@ def verify_package_versions(prefix, pins, required):
 
 def conda_pins(config, name):
     policy = config['tools']
-    return dict(policy['versions'], **policy['environment_versions'].get(name, {}))
+    pins = dict(policy['versions'], **policy['environment_versions'].get(name, {}))
+    pins.update(config['conda'].get('version_profile', {}).get('packages', {}).get(name, {}))
+    return pins
 
 
 def conda_prefix(config, name, definition, *, create=False, progress=None, pins=None):
