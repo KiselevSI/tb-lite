@@ -279,6 +279,9 @@ python3 make_snp_matrix_csv.py -i /data/vcf -o vcf_samples.csv \
 для resume; собственные рабочие каталоги после успеха очищаются, если не задан
 `--keep-temp`. С батчами промежуточные данные завершённых батчей очищаются по
 контрольным точкам. Результаты и кэш Conda автоматически не удаляются.
+Целевой VCF профайлера публикуется в
+`tb-profiler/drug-resist/<sample>/vcf/<sample>.targets.vcf.gz`. [Происхождение файла в TB-Profiler 6 и 7](docs/engine/scientific.md#выход-tb-profiler-для-каждого-прошедшего-образца).
+
 Полный контракт — [inventory.md](docs/engine/inventory.md).
 
 ## Ресурсы, продолжение и наблюдение

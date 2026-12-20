@@ -34,7 +34,7 @@ spotyping	Сполиготип	SpoTyping.py · awk	Подготовленные 
 mosdepth	Глубина покрытия	mosdepth	BAM + референс	stats/mosdepth/<sample>/	single
 rd	Регионы различий	rd_scan.py	Покрытие per-base + интервалы RD	rd/<sample>/*.tsv	single
 profiler_bam	Подготовка BAM для профайлера	samtools view → reheader → index	BAM после маркировки дубликатов	*.dedup.chromosome.bam + .bam.bai → кэш	split
-profiler	Профиль TB-Profiler	tb-profiler profile · verify_tbdb.py	Подготовленные BAM/BAI + база tbdb	tb-profiler/drug-resist/<sample>/{results,vcf}/	internal
+profiler	Профиль TB-Profiler	profile_with_targets.sh → tb-profiler profile · verify_tbdb.py	Подготовленные BAM/BAI + база tbdb	results/<sample>.results.json, vcf/ с обязательным <sample>.targets.vcf.gz в tb-profiler/drug-resist/<sample>/	internal
 ismapper	Поиск IS6110	ismap · collect_files.py	Парные риды + референс GenBank + IS6110	is6110/<sample>/ · BAM при выборе публикации	internal
 kraken	Классификация ридов	kraken2	Подготовленные FASTQ + база Kraken	kraken2/kraken2/<label>/*.report.txt	single
 bracken	Оценка состава	bracken	Отчёт Kraken + база	kraken2/bracken/<label>/*.tsv	single
