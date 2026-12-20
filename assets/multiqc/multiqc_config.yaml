@@ -1,6 +1,8 @@
 # MultiQC 1.33. The engine adds the cohort-specific report_comment at runtime.
 intro_text: ""
 no_version_check: true
+# Preserve the existing large-cohort table option beneath the compact overview.
+max_table_rows: 100000
 show_analysis_paths: false
 show_analysis_time: false
 custom_css_files: [tb-lite.css]

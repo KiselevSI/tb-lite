@@ -58,6 +58,13 @@ TB Platform `bin/profiler_parser.py` записывает совместимое
 
 Новый WGS без `batch_size` не разбивается на батчи; положительный `pipeline.batch_size` / `--batch-size` включает последовательные батчи, 0 отключает их. Resume сохраняет размер из прежнего config; менять или отключать существующий batch plan в том же outdir нельзя. `scientific/batches.py` фиксирует состав в `.tb-lite/batches.json` и проверяет `--resume-from`. `batch_cache.py` атомарно сохраняет в SQLite batch_checkpoints целый успешный/штатно skipped батч, проверяет публикации, затем идемпотентно удаляет его private data и work перед следующим батчем. Малые control/metadata и общие индексы сохраняются; keep_temp отключает очистку. Resume сначала восстанавливает подтверждённый батч целиком; invalid receipt атомарно сбрасывает его task-строки. Неуспешный батч не очищается. Матрица включается `--snp-matrix` / pipeline.snp_matrix, MultiQC независимо управляется skip_multiqc; оба читают опубликованные данные всех батчей. Шарды/диагностика имеют batch_N; Kraken combine, versions и таблицы — по всей когорте. Весь DAG пока в RAM, масштабирование на 10 тысяч образцов не проверено.
 
+Задача `multiqc` получает точные пути метрик через `sources.from_tasks`.
+Со штатным `assets/multiqc/multiqc_config.yaml` скрипт `bin/multiqc_overview.py`
+формирует HTML-сводку из Picard WGS и SAMtools flagstat. Внешнее оформление
+встроено в HTML из `assets/multiqc/tb-lite.css`. Ключ FastQC включает направление
+чтения. Пользовательский конфиг MultiQC управляет собственным оформлением.
+[Чтение отчёта](../../README.md#как-читать-multiqc).
+
 `engine/progress.py` строит группы/программы из описаний (в смешанной группе число образцов берётся только из задач scope=item, служебные задачи видны в деталях и состоянии группы), читатель `--status --watch` работает по атомарному JSON без обхода результатов; SHA-256 обновляет heartbeat и объём прочитанных входов. `engine/benchmark.py` при явном флаге переиспользует сборщик метрик/HTML отчётов и добавляет stages/programs/timeline в `benchmark/<ID>/`. `task_usage.py` измеряет попытки: local/Conda process tree + rusage, Docker cgroup v2; отсутствие счётчиков — NA, интервальные Docker counters — нижние оценки. SQLite хранит task_usage; агрегация линейна по количеству попыток. Проверки искусственного графа не доказывают биологический паритет WGS; текущая граница — в validation.md.
 
 ## Контейнеры
