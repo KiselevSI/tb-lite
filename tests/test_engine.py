@@ -96,7 +96,7 @@ class ConfigurationTests(Fixture):
 
     def test_strict_yaml(self):
         for text in ('resources: {max_cpus: 0}', 'resources: {max_cpus: true}', 'typo: 3',
-                     'storage: {keep_temp: maybe}', 'display: {mode: wrong}',
+                     'storage: {keep_temp: maybe}', 'storage: {hash_workers: 0}', 'display: {mode: wrong}',
                      'benchmark: {interval: .nan}', 'input: 3', 'resources: {max_memory: bad}',
                      'resources: {max_jobs: -1}', 'errors: {strategy: absent}',
                      'profile: local\nprofile: docker', '!!python/object/apply:os.system [false]'):

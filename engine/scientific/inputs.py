@@ -4,7 +4,11 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
+from itertools import islice
 from pathlib import Path
+from threading import Event, Lock
 
 from ..config import ConfigError, ROOT, positive, size_bytes
 from ..model import IDENTIFIER
@@ -144,6 +148,11 @@ def records(config):
     return result
 
 
+def _hash_input(value, progress):
+    path = Path(value)
+    return tree_files(path, progress) if path.is_dir() else digest(path, progress)
+
+
 def input_signature(config, tasks, progress=None):
     paths = set()
     for task in tasks.values():
@@ -151,8 +160,44 @@ def input_signature(config, tasks, progress=None):
         paths.update(task.item.get('reads', []))
         if task.item.get('vcf'):
             paths.add(task.item['vcf'])
+    ordered = sorted(paths)
+    workers = min(config['storage']['hash_workers'], config['resources']['max_cpus'], len(ordered))
+    if workers <= 1:
+        return {value: _hash_input(value, progress) for value in ordered}
+
+    stopped = Event()
+    lock = Lock()
+    byte_counts = Counter()
+
+    def on_chunk(path, count):
+        if stopped.is_set():
+            raise CancelledError()
+        if progress is not None:
+            with lock:
+                byte_counts[path] += count
+
+    remaining = iter(ordered)
+    pending = {}
     hashes = {}
-    for value in sorted(paths):
-        path = Path(value)
-        hashes[value] = tree_files(path, progress) if path.is_dir() else digest(path, progress)
-    return hashes
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            while True:
+                for value in islice(remaining, workers - len(pending)):
+                    pending[pool.submit(_hash_input, value, on_chunk)] = value
+                if not pending:
+                    break
+                done, _ = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                for future in done:
+                    value = pending.pop(future)
+                    hashes[value] = future.result()
+                # Only the scheduler thread writes progress and benchmark state.
+                if progress is not None:
+                    with lock:
+                        updates, byte_counts = byte_counts, Counter()
+                    for path, count in updates.items():
+                        progress(path, count)
+        finally:
+            stopped.set()
+            for future in pending:
+                future.cancel()
+    return {value: hashes[value] for value in ordered}

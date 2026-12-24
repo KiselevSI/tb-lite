@@ -53,6 +53,8 @@ def parser():
     p.add_argument('--conda-executable', help='Программа conda или абсолютный путь к ней')
     p.add_argument('--profiler-db', help='Подготовленная tbdb с закреплённым commit; иначе создаётся автоматически')
     p.add_argument('--machine-profile', choices=('local', 'cluster'))
+    p.add_argument('--hash-workers', type=int, metavar='N',
+                   help='Проверять SHA-256 до N входных файлов одновременно (по умолчанию 8, в пределах --max-cpus)')
     for flag in ('max-cpus', 'max-jobs', 'max-retries'):
         p.add_argument('--' + flag, type=int)
     for flag in ('max-memory', 'min-free-disk'):
@@ -97,6 +99,7 @@ def configuration(args):
         from .version_picker import compile_profile
         overrides['conda'] = {'version_profile': compile_profile(read_yaml(args.conda_versions))}
     mapping = {'max_cpus': ('resources', 'max_cpus'), 'max_memory': ('resources', 'max_memory'),
+               'hash_workers': ('storage', 'hash_workers'),
                'max_jobs': ('resources', 'max_jobs'), 'min_free_disk': ('storage', 'min_free_disk'),
                'keep_temp': ('storage', 'keep_temp'), 'error_strategy': ('errors', 'strategy'),
                'max_retries': ('errors', 'max_retries'), 'progress': ('display', 'mode'),
