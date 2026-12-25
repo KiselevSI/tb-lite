@@ -38,9 +38,14 @@ def fingerprint(task, config, tasks, environment, code, input_hash, *, script_ha
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def restore(task, previous, *, checks=None):
+def restore(task, previous, *, checks=None, result_cache=None):
     if previous and previous['status'] in ('success', 'restored') and previous['fingerprint'] == task.fingerprint:
-        if valid_artifacts(previous['artifacts'], checks=checks) and set(previous['artifacts']) == set(task.module['outputs']):
+        artifacts = previous['artifacts']
+        if set(artifacts) != set(task.module['outputs']):
+            return False
+        valid = (result_cache.valid(task.key, artifacts, checks) if result_cache is not None
+                 else valid_artifacts(artifacts, checks=checks))
+        if valid:
             task.artifacts = previous['artifacts']
             task.state = 'restored'
             return True

@@ -11,6 +11,7 @@ from pathlib import Path
 from ..batch_progress import BatchProgress
 from ..executor import task_slug
 from ..model import GOOD
+from ..result_cache import ResultCache
 from ..resume import fingerprint, script_digest
 from ..storage import FileChecks, atomic_json, safe_path, sync_directory, tree_files, valid_artifacts
 
@@ -20,10 +21,11 @@ CONTROL = {'validate_raw', 'validate_trimmed', 'validate_final', 'gate', 'sra_la
 
 
 class BatchCache:
-    def __init__(self, config, tasks, groups, state, out, environments, code, input_hash, progress=None):
+    def __init__(self, config, tasks, groups, state, out, environments, code, input_hash, progress=None, rehash_results=False):
         self.config, self.tasks, self.groups, self.state, self.out = config, tasks, groups, state, out
         self.environments, self.code, self.input_hash = environments, code, input_hash
         self.progress = BatchProgress(progress)
+        self.results = ResultCache(state, out, rehash=rehash_results)
         self.observed = {}
         self.checked, self.confirmed, self.invalid = set(), set(), set()
 
@@ -33,6 +35,11 @@ class BatchCache:
         if number not in self.observed:
             self.observed[number] = FileChecks(self.progress.reading)
         return self.observed[number]
+
+    def task_checks(self, task):
+        if task.module.get('adapter'):
+            return self.checks(task.module.get('batch')) or FileChecks(self.progress.reading)
+        return None
 
     def signature(self, number, group, tasks):
         # The same adapter scripts occur in thousands of task fingerprints.
@@ -162,8 +169,15 @@ class BatchCache:
         checks = self.checks(number)
         for index, task in enumerate(group):
             self.progress.step(number, 'restore' if allow_pruned else 'verify', index, len(group), task.key)
-            if task.state != 'skipped' and (task.state not in GOOD or
-                    not valid_artifacts(task.artifacts, allow_pruned=allow_pruned, checks=checks)):
+            if task.state == 'skipped':
+                continue
+            if task.state not in GOOD:
+                return False
+            if allow_pruned:
+                verifier = checks or FileChecks(self.progress.reading)
+                if not self.results.valid(task.key, task.artifacts, verifier, allow_pruned=True):
+                    return False
+            elif not valid_artifacts(task.artifacts, checks=checks):
                 return False
         return True
 

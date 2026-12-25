@@ -12,9 +12,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def digest(path, progress=None):
+def digest(path, progress=None, *, expected_stamp=None):
     with Path(path).open('rb') as stream:
-        return stream_digest(stream, path, progress)
+        if expected_stamp is not None and file_stamp(os.fstat(stream.fileno())) != expected_stamp:
+            raise OSError(f'Файл заменён перед проверкой: {path}')
+        checksum = stream_digest(stream, path, progress)
+        if expected_stamp is not None and file_stamp(os.fstat(stream.fileno())) != expected_stamp:
+            raise OSError(f'Файл изменился во время проверки: {path}')
+        return checksum
 
 
 def stream_digest(stream, path, progress=None):
@@ -35,20 +40,28 @@ def file_stamp(info):
 class FileChecks:
     """Reuse verified file contents within one process and batch."""
 
-    def __init__(self, progress=None):
-        self.verified = {}
+    def __init__(self, progress=None, *, verified=None, saved=None):
+        self.verified = {} if verified is None else verified
         self.progress = progress
+        self.saved = saved
+        self.reused = self.reads = 0
 
     def checksum(self, path, progress=None):
         before = file_stamp(path.lstat())
+        if self.saved:
+            record = self.saved.get(str(path))
+            if record and tuple(record[:-1]) == before:
+                if self.verified.setdefault(before, record[-1]) == record[-1]:
+                    self.reused += 1
         if before in self.verified:
             if self.progress:
                 self.progress(path, 0)
             return self.verified[before]
-        checksum = digest(path, progress or self.progress)
+        checksum = digest(path, progress or self.progress, expected_stamp=before)
         if file_stamp(path.lstat()) != before:
             raise OSError(f'Файл изменился во время проверки: {path}')
         self.verified[before] = checksum
+        self.reads += 1
         return checksum
 
     def copy(self, source, stream, expected):
@@ -259,44 +272,13 @@ def publish(task, out, run, state, *, checks=None):
             continue
         if not source.is_file():
             raise FileNotFoundError(f'{task.key}: отсутствует обязательный output {name}')
-        checksum = digest(source)
+        checksum = checks.checksum(source) if checks is not None else digest(source)
         spec = task.module['publish'].get(alias)
         dest = source
         if spec and spec['policy'] == 'keep':
             relative = spec['path'].format(item=task.item['id'])
             dest = safe_path(out / relative)
-            owner = state.owner(relative)
-            if owner and owner != task.key:
-                raise RuntimeError(f'Публикация {relative} принадлежит задаче {owner}')
-            if dest.exists() and not owner:
-                raise RuntimeError(f'Защищён существующий пользовательский файл: {dest}')
-            if dest.exists() and digest(dest) != checksum:
-                history = safe_path(out / '.tb-lite/history' / run / relative)
-                history.parent.mkdir(parents=True, exist_ok=True)
-                # Preserve all earlier content, including manually edited owned results.
-                if not history.exists():
-                    shutil.copy2(dest, history)
-                    with history.open('rb') as previous:
-                        os.fsync(previous.fileno())
-                    sync_directory(history.parent)
-            state.claim(relative, task.key, checksum)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if not dest.exists() or digest(dest) != checksum:
-                with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
-                    staging = Path(stream.name)
-                    try:
-                        with source.open('rb') as src:
-                            shutil.copyfileobj(src, stream)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    except BaseException:
-                        staging.unlink(missing_ok=True)
-                        raise
-                try:
-                    os.replace(staging, dest)
-                    sync_directory(dest.parent)
-                finally:
-                    staging.unlink(missing_ok=True)
+            _publish_file(source, dest, relative, checksum, task, out, run, state, checks)
         artifacts[alias] = dict(path=str(dest), sha256=checksum, published=dest != source)
     return artifacts
 

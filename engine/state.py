@@ -16,6 +16,7 @@ class State:
         path = safe_path(path)
         for suffix in ('-journal', '-wal', '-shm'):
             safe_path(str(path) + suffix)
+        self.pending_stamps = {}
         exists = path.exists()
         self.db = sqlite3.connect(path, timeout=5)
         try:
@@ -39,6 +40,8 @@ class State:
                     PRAGMA user_version=1;
                 ''')
             self.db.row_factory = sqlite3.Row
+            self.db.execute('CREATE TABLE IF NOT EXISTS result_stamps '
+                            '(task TEXT, alias TEXT, files TEXT NOT NULL, PRIMARY KEY(task,alias))')
             self.db.execute('CREATE TABLE IF NOT EXISTS fastq_checksums '
                             '(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL)')
             self.db.execute('CREATE TABLE IF NOT EXISTS task_usage (run TEXT, key TEXT, attempt INTEGER, data TEXT, PRIMARY KEY(run,key,attempt))')
@@ -49,7 +52,38 @@ class State:
             raise
 
     def close(self):
-        self.db.close()
+        try:
+            with self.db:
+                self._flush_result_stamps()
+        finally:
+            self.db.close()
+
+    def result_stamps(self, key):
+        rows = self.db.execute('SELECT alias, files FROM result_stamps WHERE task=?', (key,))
+        records = {}
+        for alias, raw in rows:
+            try:
+                entry = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(entry, dict):
+                records[alias] = entry
+        for (task, alias), raw in self.pending_stamps.items():
+            if task == key:
+                records[alias] = json.loads(raw)
+        return records
+
+    def note_result_stamps(self, key, alias, records):
+        self.pending_stamps[key, alias] = json.dumps(records, separators=(',', ':'))
+        if len(self.pending_stamps) >= 128:
+            with self.db:
+                self._flush_result_stamps()
+
+    def _flush_result_stamps(self):
+        if self.pending_stamps:
+            self.db.executemany('INSERT OR REPLACE INTO result_stamps(task,alias,files) VALUES (?,?,?)',
+                                ((k, a, v) for (k, a), v in self.pending_stamps.items()))
+            self.pending_stamps.clear()
 
     def start_run(self, run, config):
         self.workflow = config['workflow']
@@ -80,6 +114,7 @@ class State:
 
     def save(self, task):
         with self.db:
+            self._flush_result_stamps()
             self.db.execute('INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?)',
                             (task.key, task.fingerprint, task.state, json.dumps(task.artifacts), task.reason))
 
@@ -90,6 +125,9 @@ class State:
     def save_batch_checkpoint(self, number, payload):
         # A committed receipt must precede every destructive cleanup operation.
         with self.db:
+            self._flush_result_stamps()
+            self.db.executemany('DELETE FROM result_stamps WHERE task=? AND alias=?',
+                                ((entry['key'], 'data') for entry in payload['cleanup'] if entry['kind'] == 'data'))
             self.db.execute('INSERT OR REPLACE INTO batch_checkpoints VALUES (?,?)', (number, json.dumps(payload)))
             self.db.executemany('INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?)',
                 [(key, value['fingerprint'], value['status'], json.dumps(value['artifacts']), value['reason'])

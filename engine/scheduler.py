@@ -21,7 +21,7 @@ from .logger import Logger
 from .model import GOOD, TERMINAL
 from .progress import Display, HostMetrics, snapshot
 from .resources import Resources
-from .resume import code_signature, fingerprint, restore
+from .resume import code_signature, fingerprint, restore, script_digest
 from .state import State
 from .storage import atomic_json, atomic_text, cleanup, digest, output_lock, source_lock, publish, safe_path, valid_artifacts, publication_manifest, reconcile_publications
 
@@ -30,7 +30,7 @@ class TaskFailure(RuntimeError):
     pass
 
 
-def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False):
+def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False, rehash_results=False):
     config = dict(config, outdir=str(safe_path(config['outdir'])))
     out = Path(config['outdir'])
     budget = Resources(**config['resources'])
@@ -99,7 +99,7 @@ def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False):
             if config['benchmark']['enabled']:
                 meter = Benchmark(safe_path(out / 'benchmark' / run_id), config['benchmark']['interval'], resume)
             return _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id,
-                            with_state, lock_fds, started, meter, rehash_fastq)
+                            with_state, lock_fds, started, meter, rehash_fastq, rehash_results)
         except BaseException as exc:
             # Also cover setup/restoration failures before any worker was launched.
             phase = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed'
@@ -134,7 +134,7 @@ def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False):
                 signal.signal(signum, previous)
 
 
-def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter, rehash_fastq):
+def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter, rehash_fastq, rehash_results):
     run_work = safe_path(out / '.tb-lite-work' / run_id)
     run_work.mkdir(parents=True)
     (run_work / '.owned').touch()
@@ -202,13 +202,21 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
         save_status(display, force=changed, maintenance=activity)
 
     batch_cache = BatchCache(config, tasks, batch_groups, state, out, environments, code, input_hash,
-                             progress=maintenance_status)
+                             progress=maintenance_status, rehash_results=rehash_results)
 
     def event(task, message=''):
         events.append(f'{datetime.now().strftime("%H:%M:%S")} {task.key} {task.state} {message}')
         logs.event(task.key, task.state, message)
         state.event(run_id, task.key, task.state, message)
         state.save(task)
+
+    # All samples share the adapter scripts. Verify the snapshot again before
+    # scheduling, so an edit during a long recovery cannot silently mix versions.
+    recovery_scripts = {}
+    def recovery_script_hash(name):
+        if name not in recovery_scripts:
+            recovery_scripts[name] = script_digest(name)
+        return recovery_scripts[name]
 
     with Display(config) as display:
         processed = dict.fromkeys(batch_groups, 0)
@@ -223,7 +231,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 processed[number] += 1
                 if number in batch_cache.confirmed:
                     recovery['restored' if task.state in GOOD else 'unfinished'] += 1
-                    event(task, 'Проверена контрольная точка завершённого батча и SHA-256 публикаций')
+                    event(task, 'Проверены контрольная точка батча и публикации')
                     continue
                 if task.key in batch_cache.invalid:
                     recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
@@ -250,10 +258,12 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             join = task.module.get('join', False)
             if all(tasks[key].state in GOOD or (tasks[key].state in TERMINAL and
                    (join is True or (isinstance(join, list) and key in join))) for key in task.needs):
-                task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
-                if resume and restore(task, previous, checks=batch_cache.checks(number)):
+                task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash,
+                                               script_hash=recovery_script_hash)
+                if resume and restore(task, previous, checks=batch_cache.task_checks(task),
+                                      result_cache=batch_cache.results if task.module.get('adapter') else None):
                     recovery['restored'] += 1
-                    event(task, 'проверены SHA-256 и зависимости')
+                    event(task, 'проверены результаты и зависимости')
                     continue
                 if resume and task.module.get('adapter') and batches.restore_ignored(task, previous, config):
                     recovery['unfinished'] += 1
@@ -262,6 +272,14 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             if recovery:
                 recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
             state.save(task)
+        if any(script_digest(name) != checksum for name, checksum in recovery_scripts.items()):
+            raise RuntimeError('Код задачи изменился при подготовке запуска; повторите запуск с --resume')
+        if recovery is not None:
+            recovery['result_files_reused'] = batch_cache.results.reused
+            recovery['result_files_read'] = batch_cache.results.reads
+            message = (f'Файлы задач: по атрибутам {batch_cache.results.reused}, '
+                       f'прочитано для SHA-256 {batch_cache.results.reads}')
+            logs.event('resume_results', 'verified', message)
         atomic_json(out / '.tb-lite/recovery.json', recovery)
         batches.validate_resume(batch_groups, config.get('pipeline', {}).get('resume_from', 1))
     batch_cache.progress.current = {}
@@ -295,7 +313,10 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         if missing:
                             task.reason = f'Отсутствуют обязательные outputs: {missing}'
                         else:
-                            task.artifacts = publish(task, out, run_id, state, checks=batch_cache.checks(task.module.get('batch')))
+                            checks = batch_cache.task_checks(task)
+                            task.artifacts = publish(task, out, run_id, state, checks=checks)
+                            if checks is not None and not batch_cache.results.remember(task.key, task.artifacts, checks):
+                                raise RuntimeError(f'Файлы задачи изменились при публикации: {task.key}')
                             task.state = 'success'
                     elif code_out in task.module.get('skip_exit_codes', []):
                         task.state, task.reason = 'skipped', f'Штатный пропуск: exit {code_out}'

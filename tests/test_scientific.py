@@ -870,6 +870,9 @@ sys.exit(main())
         resumed = subprocess.run(argv + ['--resume', '--outdir', str(out)], cwd=ROOT, env=environment,
                                  capture_output=True, text=True, timeout=120)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        recovery = json.loads((out / '.tb-lite/recovery.json').read_text())
+        self.assertGreater(recovery['result_files_reused'], 0)
+        self.assertEqual(recovery['result_files_read'], 0)
         run = json.loads((out / '.tb-lite/run.json').read_text())['id']
         with closing(sqlite3.connect(out / '.tb-lite/state.sqlite')) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM attempts WHERE run=?', (run,)).fetchone()[0], 0)

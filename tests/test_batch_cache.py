@@ -112,6 +112,67 @@ class CompletedBatch(ScientificFixture):
         self.assertEqual((private / 'unexpected').read_text(), 'preserve')
         self.assertTrue(self.task.work.parent.exists())
 
+    def _restored_members(self, *, strict=False):
+        from engine.result_cache import ResultCache
+        from engine.storage import FileChecks
+        # Open the same on-disk database as a fresh process, with empty memory caches.
+        from contextlib import closing
+        with closing(State(self.out / 'state.sqlite')) as reopened:
+            cache = ResultCache(reopened, self.out, rehash=strict)
+            previous = reopened.previous(self.task.key)
+            valid = restore(copy.copy(self.task), previous, checks=FileChecks(), result_cache=cache)
+            return valid, cache.reused, cache.reads
+
+    def test_resume_learns_legacy_files_then_reads_only_changed_members(self):
+        self.assertEqual(self._restored_members(), (True, 0, 4))
+        with patch('engine.storage.digest', side_effect=AssertionError('unexpected byte read')):
+            self.assertEqual(self._restored_members(), (True, 4, 0))
+        private = Path(self.task.artifacts['data']['path']) / 'private.bam'
+        info = private.stat()
+        os.utime(private, ns=(info.st_atime_ns, info.st_mtime_ns - 1_000_000_000))
+        self.assertEqual(self._restored_members(), (True, 3, 1))
+        self.assertEqual(self._restored_members(strict=True), (True, 0, 4))
+        info = private.stat()
+        private.write_bytes(b'X' * info.st_size)
+        os.utime(private, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertFalse(self._restored_members()[0])
+
+    def test_saved_stamps_do_not_hide_missing_extra_or_symlinked_outputs(self):
+        self.assertTrue(self._restored_members()[0])
+        public = self.out / 'fastp/A/A.fastp.json'
+        public.rename(public.with_suffix('.orig'))
+        self.assertFalse(self._restored_members()[0])
+        public.symlink_to(public.with_suffix('.orig'))
+        self.assertFalse(self._restored_members()[0])
+        public.unlink()
+        public.with_suffix('.orig').rename(public)
+        (Path(self.task.artifacts['data']['path']) / 'extra').touch()
+        self.assertFalse(self._restored_members()[0])
+
+    def test_publication_stamps_survive_checkpoint_and_drop_pruned_data(self):
+        self.cache.results.remember(self.task.key, self.task.artifacts, self.cache.checks(1))
+        self.state.save(self.task)
+        self.assertEqual(self._restored_members(), (True, 4, 0))
+        self.cache.complete()
+        self.assertNotIn('data', self.state.result_stamps(self.task.key))
+        warm = self.manager(self.fresh())
+        with patch('engine.storage.digest', side_effect=AssertionError('unexpected byte read')):
+            warm.restore(1)
+        self.assertEqual(warm.confirmed, {1})
+        self.assertEqual((warm.results.reused, warm.results.reads), (2, 0))
+        full = self.manager(self.fresh(), rehash_results=True)
+        full.restore(1)
+        self.assertEqual((full.results.reused, full.results.reads), (0, 2))
+
+    def test_bad_stamp_records_cannot_override_content_manifest(self):
+        self.assertTrue(self._restored_members()[0])
+        self.state.db.execute("UPDATE result_stamps SET files='broken' WHERE alias='public'")
+        private = self.state.result_stamps(self.task.key)['data']
+        next(iter(private.values()))[-1] = 'f' * 64
+        self.state.note_result_stamps(self.task.key, 'data', private)
+        self.state.save(self.task)
+        self.assertEqual(self._restored_members(), (True, 2, 2))
+
     def test_completed_batch_prunes_and_restores_without_private_files(self):
         before = self.task.fingerprint
         self.assertEqual(self.cache.complete(), [1])
