@@ -13,7 +13,7 @@ from ..executor import task_slug
 from ..model import GOOD
 from ..result_cache import ResultCache
 from ..resume import fingerprint, script_digest
-from ..storage import FileChecks, atomic_json, safe_path, sync_directory, tree_files, valid_artifacts
+from ..storage import FileChecks, atomic_json, safe_path, sync_directory, matches_tree, valid_artifacts
 
 # Small decisions/paths/counts are state needed by diagnostics and optional matrix.
 # No reads, alignments or variant payloads live in these control outputs.
@@ -128,7 +128,7 @@ class BatchCache:
                 descriptor = receipt['tasks'][entry['key']]['artifacts']['data']
                 if not descriptor.get('pruned') or descriptor['path'] != str(path) or descriptor['files'] != entry['files']:
                     raise RuntimeError(f'Кэш не подтверждён контрольной точкой: {path}')
-                if path.exists() and (not path.is_dir() or tree_files(path, checks=checks) != entry['files']):
+                if path.exists() and (not path.is_dir() or not matches_tree(path, entry['files'], checks)):
                     raise RuntimeError(f'Кэш изменён после завершения батча, сохранён: {path}')
                 deleting = safe_path(path.with_name('data.deleting'))
                 marker = safe_path(path.with_name('data.cleanup.json'))
@@ -138,7 +138,7 @@ class BatchCache:
                     if not deleting.is_dir() or not marker.is_file() or path.exists():
                         raise RuntimeError(f'Не подтверждена незавершённая очистка: {deleting}')
                     # A crash during rmtree leaves a subset, never new content.
-                    if any(entry['files'].get(k) != v for k, v in tree_files(deleting, checks=checks).items()):
+                    if not matches_tree(deleting, entry['files'], checks, partial=True):
                         raise RuntimeError(f'Изменены данные незавершённой очистки: {deleting}')
                 if path.exists() or deleting.exists() or marker.exists():
                     paths.append((path, deleting, marker, entry))
@@ -181,11 +181,12 @@ class BatchCache:
                 return False
         return True
 
-    def complete(self):
+    def complete(self, numbers=None):
         completed = []
         if self.config['storage']['keep_temp']:
             return completed
-        for number, group in sorted(self.groups.items()):
+        for number in sorted(self.groups if numbers is None else numbers):
+            group = self.groups[number]
             if number in self.confirmed or not all(t.state in GOOD | {'skipped'} for t in group):
                 continue
             if self.config['storage']['batch_verify'] == 'full':
@@ -208,7 +209,10 @@ class BatchCache:
             completed.append(number)
         return completed
 
-    def valid(self, task):
+    def valid(self, task, *, reuse=False):
+        if reuse:
+            return self.results.valid(task.key, task.artifacts, FileChecks(self.progress.reading),
+                                      allow_pruned=task.module.get('batch') in self.confirmed)
         # A fresh verifier reads durable outputs again at finalization.
         checks = FileChecks(self.progress.reading) if self.progress.current else None
         return valid_artifacts(task.artifacts, allow_pruned=task.module.get('batch') in self.confirmed, checks=checks)

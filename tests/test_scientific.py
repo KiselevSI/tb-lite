@@ -446,7 +446,7 @@ class ScientificGraphTests(ScientificFixture):
             os.kill(os.getpid(), signal.SIGTERM)
         with patch('engine.scientific.inputs.input_signature', side_effect=terminate):
             with self.assertRaises(KeyboardInterrupt):
-                run(c, tasks, {})
+                run(c, tasks, {}, rehash_fastq=True)
         out = Path(c['outdir'])
         self.assertEqual(json.loads((out / '.tb-lite/run.json').read_text())['phase'], 'interrupted')
         self.assertEqual(json.loads((out / '.tb-lite/status.json').read_text())['phase'], 'interrupted')
@@ -711,7 +711,8 @@ sys.exit(main())
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         checks = [line.split('fastq_checksums verified ')[1] for line in (out / 'logs/pipeline.log').read_text().splitlines()
                   if 'fastq_checksums verified ' in line]
-        self.assertEqual(checks, ['FASTQ: из кэша 0, прочитано заново 1', 'FASTQ: из кэша 1, прочитано заново 0'])
+        # The interrupted run need not finish its end-of-run summary.
+        self.assertEqual(checks[-1], 'FASTQ: по атрибутам 1, из кэша 0, прочитано для SHA-256 0')
         manifest = json.loads((out / '.tb-lite/publications.json').read_text())['files']
         for sample in 'ABC':
             self.assertIn(f'vcf/{sample}/{sample}.vcf.gz', manifest)

@@ -94,7 +94,7 @@ def configure(config):
         bwa['environment_file'] = str(combined if mixed else pure)
 
 
-def records(config):
+def records(config, *, defer_fastq=False):
     if config['workflow'] in ('reports', 'snp-db'):
         root = config['pipeline']['input_dir']
         if not root or not Path(root).is_dir():
@@ -136,9 +136,9 @@ def records(config):
                         raise ConfigError(f'{sample}: нужны gzip FASTQ (.fastq.gz/.fq.gz)')
                     if (row.get('layout') or row.get('Layout') or '').strip().upper() == 'PAIRED' and len(paths) != 2:
                         raise ConfigError(f'{sample}: PAIRED требует два FASTQ')
-                    item['reads'] = [str(Path(v).resolve()) for v in paths]
+                    item['reads'] = paths if defer_fastq else [str(Path(v).resolve()) for v in paths]
                     item['single_end'] = len(paths) == 1
-                for value in paths:
+                for value in (() if defer_fastq and 'reads' in item else paths):
                     if not value or not Path(value).is_file():
                         raise ConfigError(f'{sample}: файл не найден: {value!r}')
                 result.append(item)

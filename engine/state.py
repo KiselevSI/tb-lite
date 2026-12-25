@@ -12,7 +12,7 @@ SCHEMA = 1
 
 
 class State:
-    def __init__(self, path):
+    def __init__(self, path, *, full_check=True):
         path = safe_path(path)
         for suffix in ('-journal', '-wal', '-shm'):
             safe_path(str(path) + suffix)
@@ -22,7 +22,7 @@ class State:
         try:
             self.db.execute('PRAGMA journal_mode=DELETE')
             self.db.execute('PRAGMA synchronous=FULL')
-            if self.db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            if full_check and self.db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise RuntimeError('Повреждено состояние SQLite')
             if exists:
                 version = self.db.execute('PRAGMA user_version').fetchone()[0]
@@ -42,6 +42,8 @@ class State:
             self.db.row_factory = sqlite3.Row
             self.db.execute('CREATE TABLE IF NOT EXISTS result_stamps '
                             '(task TEXT, alias TEXT, files TEXT NOT NULL, PRIMARY KEY(task,alias))')
+            self.db.execute('CREATE TABLE IF NOT EXISTS asset_checksums '
+                            '(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL)')
             self.db.execute('CREATE TABLE IF NOT EXISTS fastq_checksums '
                             '(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL)')
             self.db.execute('CREATE TABLE IF NOT EXISTS task_usage (run TEXT, key TEXT, attempt INTEGER, data TEXT, PRIMARY KEY(run,key,attempt))')
@@ -88,8 +90,9 @@ class State:
     def start_run(self, run, config):
         self.workflow = config['workflow']
         with self.db:
+            self.db.execute("UPDATE attempts SET status='interrupted', ended=? WHERE status='running' "
+                            "AND run IN (SELECT id FROM runs WHERE status IN ('running','paused'))", (time.time(),))
             self.db.execute("UPDATE runs SET status='interrupted', ended=? WHERE status IN ('running','paused')", (time.time(),))
-            self.db.execute("UPDATE attempts SET status='interrupted', ended=? WHERE status='running'", (time.time(),))
             self.db.execute('INSERT INTO runs VALUES (?,?,NULL,?,?)', (run, time.time(), 'running', json.dumps(config)))
 
     def finish_run(self, run, status):
@@ -103,6 +106,15 @@ class State:
     def save_fastq_checksums(self, rows):
         with self.db:
             self.db.executemany('INSERT OR REPLACE INTO fastq_checksums (path, stamp, sha256) VALUES (?,?,?)', rows)
+
+    def existing_tasks(self, keys):
+        found = set()
+        for start in range(0, len(keys), 500):
+            chunk = keys[start:start + 500]
+            marks = ','.join('?' for _ in chunk)
+            rows = self.db.execute(f'SELECT key FROM tasks WHERE key IN ({marks})', chunk)
+            found.update(row[0] for row in rows)
+        return found
 
     def previous(self, key):
         row = self.db.execute('SELECT * FROM tasks WHERE key=?', (key,)).fetchone()

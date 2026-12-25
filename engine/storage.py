@@ -44,7 +44,7 @@ class FileChecks:
         self.verified = {} if verified is None else verified
         self.progress = progress
         self.saved = saved
-        self.reused = self.reads = 0
+        self.reused = self.reads = self.bytes_read = 0
 
     def checksum(self, path, progress=None):
         before = file_stamp(path.lstat())
@@ -62,19 +62,24 @@ class FileChecks:
             raise OSError(f'Файл изменился во время проверки: {path}')
         self.verified[before] = checksum
         self.reads += 1
+        self.bytes_read += before[2]
         return checksum
 
     def copy(self, source, stream, expected):
         # Hash the bytes already passing through the publication copy.
         value = hashlib.sha256()
         with source.open('rb') as src:
+            before = file_stamp(os.fstat(src.fileno()))
             for chunk in iter(lambda: src.read(1024 * 1024), b''):
                 stream.write(chunk)
                 value.update(chunk)
-        if value.hexdigest() != expected:
+            if file_stamp(os.fstat(src.fileno())) != before or file_stamp(source.lstat()) != before:
+                raise OSError(f'Файл изменился во время публикации: {source}')
+        checksum = value.hexdigest()
+        if expected is not None and checksum != expected:
             raise OSError(f'Файл изменился во время публикации: {source}')
         stream.flush()
-        return file_stamp(os.fstat(stream.fileno()))
+        return file_stamp(os.fstat(stream.fileno())), checksum
 
     def published(self, dest, copied, checksum):
         # rename can change ctime. Check identity, size and mtime of the copy.
@@ -84,22 +89,43 @@ class FileChecks:
         self.verified[current] = checksum
 
 
-def tree_files(path, progress=None, *, checks=None):
-    """Inventory a declared output tree only; never scan the results root."""
+def stat_token(stamp):
+    return 'stat-v1:' + ','.join(map(str, stamp))
+
+
+def tree_paths(path):
+    """Enumerate regular members without following links or opening payloads."""
     path = safe_path(path)
-    files = {}
     def walk_error(exc):
         raise exc
-    checksum = checks.checksum if checks is not None else digest
     for parent, directories, names in os.walk(path, followlinks=False, onerror=walk_error):
-        for name in sorted(directories + names):
-            child = safe_path(Path(parent) / name)
-            if not child.is_dir() and not child.is_file():
-                raise ValueError(f'Unsupported output type: {child}')
+        for name in directories:
+            if not safe_path(Path(parent) / name).is_dir():
+                raise ValueError(f'Unsupported output directory: {name}')
         for name in sorted(names):
-            child = Path(parent) / name
-            files[child.relative_to(path).as_posix()] = checksum(child, progress)
-    return dict(sorted(files.items()))
+            child = safe_path(Path(parent) / name)
+            if not child.is_file():
+                raise ValueError(f'Unsupported output type: {child}')
+            yield child.relative_to(path).as_posix()
+
+
+def tree_files(path, progress=None, *, checks=None):
+    path = Path(path)
+    checksum = checks.checksum if checks is not None else digest
+    return {name: checksum(path / name, progress) for name in sorted(tree_paths(path))}
+
+
+def matches_tree(path, expected, checks=None, *, partial=False):
+    names = set(tree_paths(path))
+    if (not partial and names != expected.keys()) or not names.issubset(expected):
+        return False
+    checksum = checks.checksum if checks is not None else digest
+    for name in names:
+        member = path / name
+        actual = stat_token(file_stamp(member.lstat())) if expected[name].startswith('stat-v1:') else checksum(member)
+        if actual != expected[name]:
+            return False
+    return True
 
 
 def tree_digest(files):
@@ -113,37 +139,42 @@ def _publish_file(source, dest, relative, checksum, task, out, run, state, check
         raise RuntimeError(f'Публикация {relative} принадлежит задаче {owner}')
     if dest.exists() and not owner:
         raise RuntimeError(f'Защищён существующий пользовательский файл: {dest}')
-    same = dest.exists() and (checks.checksum(dest) if checks else digest(dest)) == checksum
-    if dest.exists() and not same:
-        history = safe_path(out / '.tb-lite/history' / run / relative)
-        history.parent.mkdir(parents=True, exist_ok=True)
-        if not history.exists():
-            shutil.copy2(dest, history)
-            with history.open('rb') as previous:
-                os.fsync(previous.fileno())
-            sync_directory(history.parent)
-    state.claim(relative, task.key, checksum)
+    existing = (checks.checksum(dest) if checks else digest(dest)) if dest.exists() else None
+    if checksum is not None and checksum == existing:
+        state.claim(relative, task.key, checksum)
+        return checksum
+
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if not same:
+    staging = None
+    try:
         with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
             staging = Path(stream.name)
-            try:
-                if checks:
-                    copied = checks.copy(source, stream, checksum)
-                else:
-                    with source.open('rb') as src:
-                        shutil.copyfileobj(src, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            except BaseException:
-                staging.unlink(missing_ok=True)
-                raise
-        try:
-            os.replace(staging, dest)
             if checks:
-                checks.published(dest, copied, checksum)
-            sync_directory(dest.parent)
-        finally:
+                copied, checksum = checks.copy(source, stream, checksum)
+            else:
+                with source.open('rb') as src:
+                    shutil.copyfileobj(src, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if existing == checksum:
+            state.claim(relative, task.key, checksum)
+            return checksum
+        if existing is not None:
+            history = safe_path(out / '.tb-lite/history' / run / relative)
+            history.parent.mkdir(parents=True, exist_ok=True)
+            if not history.exists():
+                shutil.copy2(dest, history)
+                with history.open('rb') as previous:
+                    os.fsync(previous.fileno())
+                sync_directory(history.parent)
+        state.claim(relative, task.key, checksum)
+        os.replace(staging, dest)
+        if checks:
+            checks.published(dest, copied, checksum)
+        sync_directory(dest.parent)
+        return checksum
+    finally:
+        if staging is not None:
             staging.unlink(missing_ok=True)
 
 
@@ -233,21 +264,26 @@ def output_lock(out):
             os.close(fd)
 
 
-def publish(task, out, run, state, *, checks=None):
+def publish(task, out, run, state, *, checks=None, metadata_private=False):
     artifacts = {}
     for alias, name in task.module['outputs'].items():
         source = safe_path(task.work / name)
         if source.is_dir():
-            files = tree_files(source, checks=checks)
             spec = task.module['publish'].get(alias)
+            private = metadata_private and task.module.get('adapter') and not spec
+            if private:
+                files = {m: stat_token(file_stamp((source / m).lstat())) for m in tree_paths(source)}
+            elif checks and spec and spec['policy'] == 'keep' and not spec['path'] and alias == 'public':
+                files = dict.fromkeys(tree_paths(source))  # hash during the publication copy
+            else:
+                files = tree_files(source, checks=checks)
             published = {}
             if spec and spec['policy'] == 'keep':
                 prefix = spec['path'].format(item=task.item['id'])
                 for member, checksum in files.items():
                     relative = str(Path(prefix) / member) if prefix else member
                     dest = safe_path(out / relative)
-                    _publish_file(source / member, dest, relative, checksum, task, out, run, state, checks)
-                    published[relative] = checksum
+                    published[relative] = _publish_file(source / member, dest, relative, checksum, task, out, run, state, checks)
             if task.module.get('adapter') and alias == 'public' and spec and not spec['path']:
                 # Scientific consumers use the exact publication manifest. Keep
                 # one durable copy in results instead of duplicating it in cache.
@@ -300,7 +336,7 @@ def valid_artifacts(artifacts, *, allow_pruned=False, checks=None):
                     if not member.is_relative_to(path) or not member.is_file() or file_digest(member) != checksum:
                         return False
             elif value.get('kind') == 'directory':
-                if not path.is_dir() or tree_files(path, checks=checks) != value['files'] or tree_digest(value['files']) != value['sha256']:
+                if not path.is_dir() or not matches_tree(path, value['files'], checks) or tree_digest(value['files']) != value['sha256']:
                     return False
                 # Cache path is OUT/.tb-lite/cache/RUN/TASK/ALIAS.
                 out = path.parents[4]

@@ -55,6 +55,8 @@ def parser():
     p.add_argument('--machine-profile', choices=('local', 'cluster'))
     p.add_argument('--batch-verify', choices=('auto', 'full'),
                    help='Проверка при закрытии батча: auto использует проверенные файлы, full перечитывает их')
+    p.add_argument('--verify-content', action='store_true',
+                   help='Полная проверка входов, ресурсов и выходов WGS по содержимому, включая SQLite integrity_check')
     p.add_argument('--rehash-results', action='store_true',
                    help='При восстановлении научных задач заново проверить содержимое их сохранённых файлов')
     p.add_argument('--rehash-fastq', action='store_true',
@@ -164,7 +166,8 @@ def main(argv=None):
         if args.status:
             from .progress import watch
             return watch(config['outdir'], config, bool(args.watch))
-        specs = modules(config)
+        if args.check or args.prepare_environments or args.dry_run:
+            specs = modules(config)
         if args.prepare_environments:
             import signal
             def interrupted(signum, frame):
@@ -180,9 +183,13 @@ def main(argv=None):
             print(json.dumps(inspect(config, specs), indent=2, ensure_ascii=False))
             print('Окружения доступны. Задачи не запускались, выходные каталоги не создавались.')
             return 0
-        tasks = plan(config)
+        if config['workflow'] == 'wgs' and not args.dry_run:
+            tasks = None
+            # The scheduler opens the owner display before parsing a large cohort.
+        else:
+            tasks = plan(config)
         budget = Resources(**config['resources'])
-        for task in tasks.values():
+        for task in (tasks or {}).values():
             if task.state != 'skipped':
                 budget.validate(task.cpus, task.memory, task.key)
         if args.dry_run:
@@ -200,7 +207,7 @@ def main(argv=None):
             raise ConfigError('Для запуска нужен --outdir')
         from .scheduler import run
         return run(config, tasks, resume=bool(args.resume), rehash_fastq=args.rehash_fastq,
-                   rehash_results=args.rehash_results)
+                   rehash_results=args.rehash_results, verify_content=args.verify_content)
     except KeyboardInterrupt:
         return 130
     except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:

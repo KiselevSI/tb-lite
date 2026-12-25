@@ -106,6 +106,64 @@ if os.environ.get('FAKE_CONDA_FAIL'): sys.exit(7)
             second, _ = self.ensure(create=True)
         self.assertNotEqual(first, second)
 
+    def test_main_terminal_shows_conda_creation_and_reuse(self):
+        import errno
+        import fcntl
+        import json
+        import pty
+        import select
+        import struct
+        import termios
+        import yaml
+        samples = self.root / 'demo.csv'
+        samples.write_text('id,value\na,1\n')
+        self.config.update(input=str(samples))
+        self.config['display']['enabled'] = True
+        cfg = self.root / 'run.yaml'
+        cfg.write_text(yaml.safe_dump(self.config))
+        for args, expected in (([], 'создано 1'), (['--resume'], 'из кэша 1')):
+            master, slave = pty.openpty()
+            try:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 42, 155, 0, 0))
+                env = dict(os.environ, TERM='xterm-256color', TB_LITE_ENGINE_PYTHON=sys.executable,
+                           FAKE_CONDA_DELAY='0.25')
+                with subprocess.Popen([str(ROOT/'tb-lite.sh'), '--config', str(cfg), '--outdir',
+                                       self.config['outdir'], *args], env=env, stdin=slave, stdout=slave,
+                                      stderr=slave, start_new_session=True) as proc:
+                    os.close(slave)
+                    slave = None
+                    data = bytearray()
+                    deadline = time.monotonic() + 30
+                    try:
+                        while time.monotonic() < deadline:
+                            if not select.select([master], [], [], .2)[0]:
+                                continue
+                            try:
+                                chunk = os.read(master, 65536)
+                            except OSError as exc:
+                                if exc.errno == errno.EIO:
+                                    break
+                                raise
+                            if not chunk:
+                                break
+                            data.extend(chunk)
+                    finally:
+                        if proc.poll() is None and time.monotonic() >= deadline:
+                            proc.kill()
+                    self.assertEqual(proc.wait(timeout=5), 0, data[-2000:])
+                text = data.decode(errors='replace')
+                self.assertIn('Conda · готово 0', text)
+                self.assertIn(expected, text)
+                self.assertIn('Подготовка состояния', text)
+                self.assertLess(text.index('Conda · готово 0'), text.index(expected))
+                status = json.loads((self.root/'out/.tb-lite/status.json').read_text())
+                self.assertEqual(status['conda']['ready'], 1)
+                self.assertEqual(status['conda']['created'], int(not args))
+            finally:
+                os.close(master)
+                if slave is not None:
+                    os.close(slave)
+
     def test_exactly_two_failed_attempts_and_no_ready_receipt(self):
         with patch.dict(os.environ, {'FAKE_CONDA_FAIL':'1'}):
             with self.assertRaisesRegex(RuntimeError,'двух попыток'):

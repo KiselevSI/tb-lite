@@ -1,6 +1,7 @@
 """Persist batch membership; execution remains one DAG and one publication owner."""
 import json
 from collections import defaultdict
+from pathlib import Path
 
 from ..model import GOOD, TERMINAL
 from ..storage import atomic_json, digest, safe_path
@@ -21,7 +22,13 @@ def prepare(config, tasks, out, resume):
     expected = dict(version=1, input=config['input'], input_sha256=digest(config['input']),
                     input_mode=config['pipeline']['input_mode'], batch_size=config['pipeline']['batch_size'], records=records)
     if marker.exists():
-        if json.loads(marker.read_text()) != expected:
+        previous = json.loads(marker.read_text())
+        if previous.get('version') == 2:
+            expected.pop('records')
+            expected.update(version=2, samples=len(records))
+            if 'input_base' in previous:
+                expected['input_base'] = str(Path.cwd())
+        if previous != expected:
             raise ValueError('Состав/порядок входа или batch-size изменён; для нового batch plan нужен другой outdir')
     elif resume:
         raise ValueError('Отсутствует сохранённый batch plan; нельзя пропускать или переопределять батчи')

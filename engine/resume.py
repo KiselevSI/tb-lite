@@ -30,6 +30,8 @@ def fingerprint(task, config, tasks, environment, code, input_hash, *, script_ha
     payload = dict(module=module, item=task.item, settings=config['settings'], environment=environment,
                    code=code, scripts=scripts, input=input_hash, dependencies=dependencies)
     if task.module.get('adapter'):
+        if hasattr(input_hash, 'for_task'):
+            input_hash.for_task(task)
         payload['scientific'] = {key: value for key, value in config['pipeline'].items() if key != 'resume_from'}
         direct = set(task.module.get('external', []) + task.item.get('reads', []) + task.item.get('vcfs', []))
         if task.item.get('vcf'):

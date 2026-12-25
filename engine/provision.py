@@ -141,6 +141,8 @@ def cached_build(config, kind, recipe, build, validate, *, create=False, progres
     with lock(root / 'locks' / f'{kind}-{key}.lock', timeout, progress) as fd:
         info = existing()
         if info:
+            if kind == 'envs' and hasattr(progress, 'prefix'):
+                progress.prefix(info['path'], False)
             announce(f'Используется готовый {kind}: {info["path"]}', progress)
             return info
         safe_path(root / kind).mkdir(parents=True, exist_ok=True)
@@ -156,6 +158,8 @@ def cached_build(config, kind, recipe, build, validate, *, create=False, progres
                 validation = validate(path)
                 info = dict(recipe=recipe, path=str(path), validation=validation, log=str(log))
                 atomic_json(record, info)
+                if kind == 'envs' and hasattr(progress, 'prefix'):
+                    progress.prefix(path, True)
                 return info
             except (OSError, ValueError, RuntimeError) as exc:
                 # Failed prefixes/logs are retained, never reused as ready.
@@ -219,6 +223,8 @@ def conda_pins(config, name):
 
 
 def conda_prefix(config, name, definition, *, create=False, progress=None, pins=None):
+    if create and hasattr(progress, 'prefix'):
+        progress(f'Проверка Conda-окружения {name}')
     if pins is None:
         pins = conda_pins(config, name)
     explicit = definition.get('conda_prefix')
@@ -231,6 +237,8 @@ def conda_prefix(config, name, definition, *, create=False, progress=None, pins=
         if pins and source and Path(source).is_file():
             required = apply_package_versions(read_yaml(source), pins)
         verify_package_versions(prefix, pins, required)
+        if hasattr(progress, 'prefix'):
+            progress.prefix(prefix, False)
         return prefix, None
     source = definition.get('environment_file')
     if not source:

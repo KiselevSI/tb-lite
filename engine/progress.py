@@ -62,7 +62,7 @@ def combine(states):
     return 'restored' if all(s == 'restored' for s in states) else 'success'
 
 
-def snapshot(tasks, config, budget, run, phase, started, events, recovery, actual=None):
+def task_summary(tasks):
     groups, records = {}, {}
     batches = {}
     for task in tasks.values():
@@ -89,16 +89,27 @@ def snapshot(tasks, config, budget, run, phase, started, events, recovery, actua
         samples = [combine(s) for s in group['items'].values()]
         shared = [combine(s) for s in group['cohorts'].values()]
         rows.append(dict(label=name, counts=counts(samples or shared), state=combine(samples + shared), programs=[
-            dict(name=key, label=p['label'], counts=counts(p['states']), state=combine(p['states']), elapsed=p['end'] - p['start'] if p['start'] else 0)
+            dict(name=key, label=p['label'], counts=counts(p['states']), state=combine(p['states']), elapsed=p['end'] - p['start'] if p['start'] else 0,
+                 first=p['start'], last=p['end'])
             for key, p in group['programs'].items()]))
-    return dict(version=1, run=run, phase=phase, updated=time.time(), elapsed=time.monotonic() - started,
+    return dict(groups=rows, batches=dict(total=len(batches),
+                done=sum(all(state in TERMINAL for state in states) for states in batches.values()),
+                active=next((n for n, states in sorted(batches.items()) if any(s not in TERMINAL for s in states)), None)),
+                records=counts([combine(s) for s in records.values()]), tasks=counts([t.state for t in tasks.values()]))
+
+
+def snapshot(tasks, config, budget, run, phase, started, events, recovery, actual=None):
+    data = tasks.summary() if hasattr(tasks, 'summary') else task_summary(tasks)
+    for group in data['groups']:
+        for program in group['programs']:
+            program.pop('first', None)
+            program.pop('last', None)
+    data.update(version=1, run=run, phase=phase, updated=time.time(), elapsed=time.monotonic() - started,
                 profile=config['profile'], machine_profile=config['machine_profile'],
                 resources=vars(budget), actual=actual or {}, benchmark=config['benchmark']['enabled'],
-                resume=recovery is not None, recovery=recovery, groups=rows,
-                batches=dict(total=len(batches), done=sum(all(state in TERMINAL for state in states) for states in batches.values()),
-                             active=next((number for number, states in sorted(batches.items()) if any(state not in TERMINAL for state in states)), None)),
-                records=counts([combine(s) for s in records.values()]), tasks=counts([t.state for t in tasks.values()]),
-                events=list(events)[-5:], benchmark_path=f"benchmark/{run}/benchmark.html" if config['benchmark']['enabled'] else None)
+                resume=recovery is not None, recovery=recovery, events=list(events)[-5:],
+                benchmark_path=f"benchmark/{run}/benchmark.html" if config['benchmark']['enabled'] else None)
+    return data
 
 
 def duration(seconds):
@@ -209,6 +220,15 @@ def render_panel(data, width=100, mode='auto', keyboard=False, observer=False, v
                f"Benchmark {'ON' if data['benchmark'] else 'OFF'} · Resume {'ON' if data['resume'] else 'OFF'} · {data['phase']}",
                f"Samples {number(data['records']['total'])} · {completion(data['records'])}",
                f"Tasks: {completion(data['tasks'])}"]
+    if 'conda' in data:
+        env = data['conda']
+        content.insert(1, f"Conda · готово {env['ready']} · из кэша {env['reused']} · создано {env['created']}")
+    if data.get('cache'):
+        c = data['cache']
+        content.insert(2, f"FASTQ · по атрибутам {c.get('fastq_stat', 0)} · SHA из кэша {c.get('fastq_reused', 0)}"
+                          f" · перечитано {c.get('fastq_read', 0)}")
+        content.insert(3, f"Выходы задач · по атрибутам {c.get('result_stat', 0) + c.get('result_reused', 0)}"
+                          f" · перечитано {c.get('result_read', 0)} ({c.get('result_bytes', 0) / 1024**3:.2f} GiB)")
     recovery = data.get('recovery')
     if data.get('batches', {}).get('total'):
         batch = data['batches']

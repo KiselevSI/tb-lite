@@ -38,6 +38,33 @@ _EQUIVALENT = {
     ('engine/scientific/batch_cache.py',
      'be9c4665ed4bd7168c8705a1af69a1f76c639afae18a94cd900faa3e6b4de0cb'):
         '2593c149501aaaaaee5d790626920dff215dfa63ee160b8dbf907eb5db3b8f95',
+
+
+
+
+
+    # Windowed WGS execution uses the same analytical commands and legacy input identities.
+    ('engine/scheduler.py',
+     '1df21c8b221eb5c42450602e91c6cf3562db479b6bc055f1d7e5be22a23cdbce'):
+        '66f964ec2048a053223ac1091aefd38bac36cfe1ad02739e5f617b1ad1ee7cb1',
+    ('engine/resume.py',
+     'b6bdbb914a2b990bc16a6383c7f1801efe431845e068e54b977e00f693a93d8c'):
+        '0f9c99fd41a2bda9938038d9c18914d126f2d2bf520988b720dae02a742eb05c',
+    ('engine/storage.py',
+     'a0a4b07c0bd23733b6ada66e8a1acd5c1af07abf60a725035e37e099f2145869'):
+        '4604b72eed513d502bfd900baef6bd1ace4e001b9dc420ce89c11213fb70a8ea',
+    ('engine/scientific/batch_cache.py',
+     '677a70ebc77fff001044027b91d33938d523f441d373fa2546558811f6b63c8a'):
+        '2593c149501aaaaaee5d790626920dff215dfa63ee160b8dbf907eb5db3b8f95',
+    ('engine/scientific/graph.py',
+     '49e6eb5ac86967c2320292cd16da196af3045a35e09e2777e3f1275ee7e070e0'):
+        '7cca220d4abc27bfa0326e3e072537f7e812a7274cee575ff1f2bc6768ceac1b',
+    ('engine/scientific/inputs.py',
+     '801d4cd0137a571c287d682ebef770cb364568023e8196abfda892f9e9c91eee'):
+        '3dd6ba62b06a67b96be7bf91b0b9e439ed13dada5781e6ab64254eeffe18cb92',
+    ('engine/scientific/batches.py',
+     '5f2d542c306e4d677e374b8b91ef2ac51e1d2f7060c35981100a12d1ea23aa8b'):
+        'f08cfb175935ed69e8648f67dfe63f9b02046a6a60ef2fbda3bd5e8db0f4c538',
 }
 
 

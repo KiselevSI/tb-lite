@@ -8,7 +8,7 @@ import signal
 import sys
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,10 +30,41 @@ class TaskFailure(RuntimeError):
     pass
 
 
-def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False, rehash_results=False):
+def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False, rehash_results=False, verify_content=False):
+    started = time.monotonic()
+    with Display(config) as display:
+        display.prefixes = {}
+        display.cache_counts = dict(fastq_stat=0, fastq_read=0, result_reused=0, result_read=0) if config['workflow'] == 'wgs' else {}
+        if tasks is None:
+            data = frame(display, {}, config, Resources(**config['resources']), '', 'running', started,
+                         ['Чтение списка образцов'], initial_recovery(0) if resume else None)
+            display.update(data)
+            from .wgs_plan import WgsPlan
+            tasks = WgsPlan(config)
+        return _run(config, tasks, environments, resume, rehash_fastq or verify_content,
+                    rehash_results or verify_content, verify_content, display, started)
+
+
+def initial_recovery(total):
+    return dict(total=total, restored=0, invalid=0, unfinished=0)
+
+
+def frame(display, *args):
+    data = snapshot(*args)
+    config = args[1]
+    if config['profile'] == 'conda' or display.prefixes:
+        created = sum(display.prefixes.values())
+        data['conda'] = dict(ready=len(display.prefixes), reused=len(display.prefixes) - created, created=created)
+    data['cache'] = dict(display.cache_counts)
+    return data
+
+
+def _run(config, tasks, environments, resume, rehash_fastq, rehash_results, verify_content, display, started):
     config = dict(config, outdir=str(safe_path(config['outdir'])))
     out = Path(config['outdir'])
     budget = Resources(**config['resources'])
+    for spec in getattr(tasks, 'specs', ()):
+        budget.validate(spec['resources']['cpus'], spec['resources']['memory'], spec['name'])
     for task in tasks.values():
         if task.state != 'skipped':
             budget.validate(task.cpus, task.memory, task.key)
@@ -73,11 +104,12 @@ def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False, r
             atomic_json(marker, {'version': 1, 'root': str(out)})
         # Reject changes to a saved batch plan before replacing the resumable
         # configuration or starting environment preparation.
-        if resume:
+        if hasattr(tasks, 'windows'):
+            tasks.prepare(out, resume, input_hash)
+        elif resume:
             from .scientific.batches import prepare
             prepare(config, tasks, out, True)
-        with_state = State(out / '.tb-lite/state.sqlite')
-        started = time.monotonic()
+        with_state = State(out / '.tb-lite/state.sqlite', full_check=verify_content or not hasattr(tasks, 'windows'))
         meter = None
         def interrupted(signum, frame):
             raise KeyboardInterrupt(f'Сигнал {signum}')
@@ -86,29 +118,42 @@ def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False, r
             with_state.start_run(run_id, config)
             atomic_text(out / '.tb-lite/config.yaml', yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
             atomic_text(out / 'configuration.yaml', yaml.safe_dump(config, allow_unicode=True, sort_keys=False))
-            atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, 'running',
-                        started, ['Подготовка состояния и проверка восстановления'], None, HostMetrics().read(out)))
+            def setup_status(message):
+                data = frame(display, tasks, config, budget, run_id, 'running', started, [message],
+                             initial_recovery(getattr(tasks, 'total', len(tasks))) if resume else None, HostMetrics().read(out))
+                atomic_json(out / '.tb-lite/status.json', data)
+                display.update(data)
+            setup_status('Подготовка состояния и проверка окружений')
             if environments is None:
                 from .environments import inspect
                 def progress(message):
-                    print(f'Окружения: {message}', file=sys.stderr, flush=True)
+                    if not display.interactive:
+                        print(f'Окружения: {message}', file=sys.stderr, flush=True)
                     with_state.event(run_id, 'environments', 'preparing', message)
-                    atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, 'running',
-                                started, [message], None, HostMetrics().read(out)))
-                environments = inspect(config, [t.module for t in tasks.values()], create=True, progress=progress)
+                    setup_status(message)
+                def prefix(path, created):
+                    display.prefixes[str(path)] = created or display.prefixes.get(str(path), False)
+                    setup_status(f'Окружение готово · {Path(path).name}')
+                progress.prefix = prefix
+                specs = tasks.specs if hasattr(tasks, 'specs') else [t.module for t in tasks.values()]
+                environments = inspect(config, specs, create=True, progress=progress)
             if config['benchmark']['enabled']:
                 meter = Benchmark(safe_path(out / 'benchmark' / run_id), config['benchmark']['interval'], resume)
             return _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id,
-                            with_state, lock_fds, started, meter, rehash_fastq, rehash_results)
+                            with_state, lock_fds, started, meter, rehash_fastq, rehash_results, verify_content, display)
         except BaseException as exc:
             # Also cover setup/restoration failures before any worker was launched.
             phase = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed'
+            def failed_status():
+                data = frame(display, tasks, config, budget, run_id, phase, started,
+                             [f'{type(exc).__name__}: {exc}'], None, HostMetrics().read(out))
+                atomic_json(out / '.tb-lite/status.json', data)
+                display.update(data, final=True)
             actions = [
                 lambda: with_state.finish_run(run_id, phase),
                 lambda: atomic_json(out / '.tb-lite/run.json', dict(id=run_id, pid=os.getpid(), version=__version__, phase=phase)),
                 lambda: atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\nerror={exc}\n'),
-                lambda: atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, phase,
-                                    started, [f'{type(exc).__name__}: {exc}'], None, HostMetrics().read(out))),
+                failed_status,
             ]
             def log_setup_failure():
                 Logger(out / 'logs', run_id).engine_error(f'{type(exc).__name__}: {exc}')
@@ -134,7 +179,7 @@ def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False, r
                 signal.signal(signum, previous)
 
 
-def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter, rehash_fastq, rehash_results):
+def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter, rehash_fastq, rehash_results, verify_content, display):
     run_work = safe_path(out / '.tb-lite-work' / run_id)
     run_work.mkdir(parents=True)
     (run_work / '.owned').touch()
@@ -142,9 +187,11 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     events = deque(maxlen=5)
     host = HostMetrics()
     phase = 'running'
-    recovery = dict(total=len(tasks), restored=0, invalid=0, unfinished=0) if resume else None
+    recovery = initial_recovery(getattr(tasks, 'total', len(tasks))) if resume else None
     from .scientific import batches
-    batch_groups = batches.prepare(config, tasks, out, resume)
+    streaming = hasattr(tasks, 'windows')
+    wgs = config['workflow'] == 'wgs'
+    batch_groups = {} if streaming else batches.prepare(config, tasks, out, resume)
     registry_run = None
     if config['workflow'] not in ('demo', 'custom'):
         from report_registry import begin
@@ -157,9 +204,6 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     used_environments = set()
 
     if config['workflow'] not in ('demo', 'custom'):
-        from .fastq_cache import FastqCache
-        from .scientific.inputs import input_signature
-        fastq_cache = FastqCache(state, reuse=resume and not rehash_fastq)
         hash_updated, hash_bytes = 0, 0
         def hash_progress(path, count):
             nonlocal hash_updated, hash_bytes
@@ -169,16 +213,22 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 return
             hash_updated = now
             message = (f'Проверка SHA-256 входов: прочитано {hash_bytes / 1024**3:.2f} GiB · '
-                       f'FASTQ из кэша {fastq_cache.reused} · {Path(path).name}')
-            atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, phase,
-                        started, [message], recovery, host.read(out)))
+                       f'{Path(path).name}')
+            data = frame(display, tasks, config, budget, run_id, phase, started, [message], recovery, host.read(out))
+            atomic_json(out / '.tb-lite/status.json', data)
+            display.update(data)
             if meter:
                 meter.sample(tasks)
-        input_hash = input_signature(config, tasks, hash_progress, fastq_cache=fastq_cache)
-        if fastq_cache.stamps:
-            message = f'FASTQ: из кэша {fastq_cache.reused}, прочитано заново {fastq_cache.hashed}'
-            events.append(message)
-            logs.event('fastq_checksums', 'verified', message)
+        if wgs:
+            from .input_identity import WindowInputs
+            input_hash = WindowInputs(state, resume, rehash_fastq, verify_content, hash_progress)
+            if not streaming:
+                input_hash.prepare(config, list(tasks.values()))
+        else:
+            from .fastq_cache import FastqCache
+            from .scientific.inputs import input_signature
+            fastq_cache = FastqCache(state, reuse=resume and not rehash_fastq)
+            input_hash = input_signature(config, tasks, hash_progress, fastq_cache=fastq_cache)
 
     from .scientific.batch_cache import BatchCache
     last_update = 0
@@ -191,7 +241,12 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             interval = max(0.5, interval)
         if not force and now - last_update < interval:
             return
-        data = snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
+        if wgs:
+            display.cache_counts.update(fastq_stat=input_hash.metadata, fastq_reused=input_hash.reused,
+                                        fastq_read=input_hash.read_count, input_bytes=input_hash.bytes,
+                                        result_reused=batch_cache.results.reused, result_read=batch_cache.results.reads,
+                                        result_stat=batch_cache.results.metadata, result_bytes=batch_cache.results.bytes_read)
+        data = frame(display, tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
         if maintenance:
             data['batch_operation'] = dict(maintenance)
         atomic_json(out / '.tb-lite/status.json', data)
@@ -201,6 +256,8 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     def maintenance_status(activity, changed):
         save_status(display, force=changed, maintenance=activity)
 
+    full_close = (wgs and config['pipeline']['batch_size'] and config['storage']['batch_verify'] == 'full'
+                  and not config['storage']['keep_temp'])
     batch_cache = BatchCache(config, tasks, batch_groups, state, out, environments, code, input_hash,
                              progress=maintenance_status, rehash_results=rehash_results)
 
@@ -218,17 +275,20 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             recovery_scripts[name] = script_digest(name)
         return recovery_scripts[name]
 
-    with Display(config) as display:
-        processed = dict.fromkeys(batch_groups, 0)
-        for task in tasks.values():
+    processed = {}
+    def recover(window):
+        known = state.existing_tasks([t.key for t in window]) if streaming and resume else None
+        for task in window:
             task.queued = started
-            previous = state.previous(task.key)
+            if not resume and streaming:
+                continue
+            previous = state.previous(task.key) if resume and (known is None or task.key in known) else None
             number = task.module.get('batch')
             if resume and number:
                 batch_cache.restore(number)
                 if previous and previous['status'] in GOOD and number not in batch_cache.confirmed:
-                    batch_cache.progress.step(number, 'resume_tasks', processed[number], len(batch_groups[number]), task.key)
-                processed[number] += 1
+                    batch_cache.progress.step(number, 'resume_tasks', processed.get(number, 0), len(batch_groups[number]), task.key)
+                processed[number] = processed.get(number, 0) + 1
                 if number in batch_cache.confirmed:
                     recovery['restored' if task.state in GOOD else 'unfinished'] += 1
                     event(task, 'Проверены контрольная точка батча и публикации')
@@ -256,11 +316,16 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                     recovery['unfinished'] += 1
                 continue
             join = task.module.get('join', False)
-            if all(tasks[key].state in GOOD or (tasks[key].state in TERMINAL and
+            if (previous is not None or not streaming) and all(tasks[key].state in GOOD or (tasks[key].state in TERMINAL and
                    (join is True or (isinstance(join, list) and key in join))) for key in task.needs):
                 task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash,
                                                script_hash=recovery_script_hash)
-                if resume and restore(task, previous, checks=batch_cache.task_checks(task),
+                # A changed close policy can require a content baseline for private
+                # files in this still-open batch. Closed receipts were handled above.
+                need_baseline = full_close and number and previous and any(
+                    value.startswith('stat-v1:') for artifact in previous['artifacts'].values()
+                    for value in artifact.get('files', {}).values())
+                if resume and not need_baseline and restore(task, previous, checks=batch_cache.task_checks(task),
                                       result_cache=batch_cache.results if task.module.get('adapter') else None):
                     recovery['restored'] += 1
                     event(task, 'проверены результаты и зависимости')
@@ -271,24 +336,45 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                     continue
             if recovery:
                 recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
-            state.save(task)
-        if any(script_digest(name) != checksum for name, checksum in recovery_scripts.items()):
+            # A never-launched task already has the correct pending state in
+            # memory. Writing an empty SQLite row per task delays the first worker.
+            if not streaming or previous is not None:
+                state.save(task)
+        if resume and any(script_digest(name) != checksum for name, checksum in recovery_scripts.items()):
             raise RuntimeError('Код задачи изменился при подготовке запуска; повторите запуск с --resume')
+    def recovery_totals():
         if recovery is not None:
             recovery['result_files_reused'] = batch_cache.results.reused
             recovery['result_files_read'] = batch_cache.results.reads
+            recovery['result_bytes_read'] = batch_cache.results.bytes_read
+            if wgs:
+                recovery['input_bytes_read'] = input_hash.bytes
             message = (f'Файлы задач: по атрибутам {batch_cache.results.reused}, '
                        f'прочитано для SHA-256 {batch_cache.results.reads}')
             logs.event('resume_results', 'verified', message)
         atomic_json(out / '.tb-lite/recovery.json', recovery)
-        batches.validate_resume(batch_groups, config.get('pipeline', {}).get('resume_from', 1))
-    batch_cache.progress.current = {}
 
     try:
-        with Display(config) as display:
+        if streaming:
+            windows = tasks.windows(state, resume)
+        else:
+            windows = [(list(tasks.values()), None, False)]
+        for window, number, sealed in windows:
+            if streaming:
+                if number is not None:
+                    batch_groups.setdefault(number, []).extend(t for t in window if t.module.get('batch') == number)
+                input_hash.prepare(config, window)
+                display.cache_counts.update(fastq_stat=input_hash.metadata, fastq_reused=input_hash.reused,
+                                            fastq_read=input_hash.read_count, input_bytes=input_hash.bytes)
+            recover(window)
+            active_groups = {number: batch_groups[number]} if streaming and number is not None else ({} if streaming else batch_groups)
+            batches.validate_resume(active_groups, config.get('pipeline', {}).get('resume_from', 1))
+            batch_cache.progress.current = {}
+            display.cache_counts.update(result_reused=batch_cache.results.reused, result_read=batch_cache.results.reads,
+                                        result_stat=batch_cache.results.metadata, result_bytes=batch_cache.results.bytes_read)
             save_status(display, True)
-            while any(t.state not in TERMINAL for t in tasks.values()):
-                for task in tasks.values():
+            while any(t.state not in TERMINAL for t in window):
+                for task in window:
                     if task.state != 'running':
                         continue
                     code_out = task.process.poll()
@@ -314,7 +400,9 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                             task.reason = f'Отсутствуют обязательные outputs: {missing}'
                         else:
                             checks = batch_cache.task_checks(task)
-                            task.artifacts = publish(task, out, run_id, state, checks=checks)
+                            task.artifacts = publish(task, out, run_id, state, checks=checks,
+                                                     metadata_private=wgs and not
+                                                     (rehash_results or (full_close and task.module.get('batch'))))
                             if checks is not None and not batch_cache.results.remember(task.key, task.artifacts, checks):
                                 raise RuntimeError(f'Файлы задачи изменились при публикации: {task.key}')
                             task.state = 'success'
@@ -339,11 +427,11 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                             raise TaskFailure(f'{task.key}: {task.reason}; попытки исчерпаны')
                     else:
                         event(task, task.reason)
-                for number in batch_cache.complete():
-                    message = f'Батч {number}: результаты проверены; промежуточный кэш очищен'
+                for cleaned in ([] if streaming else batch_cache.complete()):
+                    message = f'Батч {cleaned}: результаты проверены; промежуточный кэш очищен'
                     events.append(message)
-                    logs.event(f'batch:{number}', 'cleaned', message)
-                    state.event(run_id, f'batch:{number}', 'cleaned', message)
+                    logs.event(f'batch:{cleaned}', 'cleaned', message)
+                    state.event(run_id, f'batch:{cleaned}', 'cleaned', message)
                 free = shutil.disk_usage(out).free
                 if free < config['storage']['min_free_disk']:
                     if phase != 'paused':
@@ -352,8 +440,9 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         events.append('⚠ Недостаточно места: очередь приостановлена')
                 else:
                     phase = 'running'
-                active_batch = batches.active(batch_groups)
-                for task in tasks.values():
+                active_batch = number if streaming else batches.active(batch_groups)
+                running = Counter(t.module['name'] for t in window if t.state == 'running')
+                for task in window:
                     if task.state not in ('pending', 'retry'):
                         continue
                     if task.module.get('batch') and task.module['batch'] != active_batch:
@@ -382,16 +471,18 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                             event(task, reason)
                             continue
                     budget.validate(task.cpus, task.memory, task.key)
-                    if sum(t.state == 'running' and t.module['name'] == task.module['name'] for t in tasks.values()) >= task.module.get('max_forks', len(tasks)):
+                    if running[task.module['name']] >= task.module.get('max_forks', len(tasks)):
                         continue
                     if phase == 'paused' or not budget.fits(task.cpus, task.memory):
                         continue
-                    task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
+                    task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash,
+                                                   script_hash=recovery_script_hash)
                     task.attempt += 1
                     task.usage = {}
                     task.started, task.finished = time.monotonic(), None
                     task.first_started = task.first_started or task.started
                     task.state = 'running'
+                    running[task.module['name']] += 1
                     budget.reserve(task.cpus, task.memory)
                     try:
                         executor.start(task, config, tasks, environments[task.module['environment']], run_work, logs.tasks, lock_fds)
@@ -403,24 +494,44 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                     state.attempt_start(run_id, task)
                     event(task)
                 if meter:
-                    meter.sample(tasks)
+                    meter.sample(tasks.current if streaming else tasks)
                 save_status(display)
-                if any(t.state not in TERMINAL for t in tasks.values()):
+                if any(t.state not in TERMINAL for t in window):
                     time.sleep(0.03)
+            if streaming:
+                input_hash.check_stable()
+                if sealed:
+                    for cleaned in batch_cache.complete([number]):
+                        message = f'Батч {cleaned}: результаты проверены; промежуточный кэш очищен'
+                        events.append(message)
+                        logs.event(f'batch:{cleaned}', 'cleaned', message)
+                        state.event(run_id, f'batch:{cleaned}', 'cleaned', message)
+                    tasks.finished_batches = number
+                    batch_groups.pop(number, None)
+        if not streaming:
             batch_cache.complete()
-            # Full final verification is independent of the batch-close policy.
-            for index, task in enumerate(tasks.values()):
-                if task.state in GOOD:
-                    if batch_groups:
-                        batch_cache.progress.step(None, 'final_verify', index, len(tasks), task.key)
-                    if not batch_cache.valid(task):
-                        raise RuntimeError(f'Нарушена целостность обязательных результатов {task.key}')
-            batch_cache.progress.current = {}
-            final_phase = 'failed' if any(t.state == 'failed' for t in tasks.values()) else 'success'
-            phase = 'running'
-            events.append('Финализация служебных файлов и публикаций')
-            save_status(display, True)
-            phase = final_phase
+        recovery_totals()
+        if wgs:
+            input_hash.check_stable()
+            message = (f'FASTQ: по атрибутам {input_hash.metadata}, из кэша {input_hash.reused}, '
+                       f'прочитано для SHA-256 {input_hash.read_count}')
+            logs.event('fastq_checksums', 'verified', message)
+        # Check all required outputs; the explicit full policy also reads their contents.
+        for index, task in enumerate(tasks.values()):
+            if task.state in GOOD:
+                if streaming or batch_groups:
+                    batch_cache.progress.step(None, 'final_verify', index, len(tasks), task.key)
+                if not batch_cache.valid(task, reuse=wgs):
+                    raise RuntimeError(f'Нарушена целостность обязательных результатов {task.key}')
+        batch_cache.progress.current = {}
+        if wgs:
+            display.cache_counts.update(result_reused=batch_cache.results.reused, result_read=batch_cache.results.reads,
+                                        result_bytes=batch_cache.results.bytes_read)
+        final_phase = 'failed' if any(t.state == 'failed' for t in tasks.values()) else 'success'
+        phase = 'running'
+        events.append('Финализация служебных файлов и публикаций')
+        save_status(display, True)
+        phase = final_phase
     except BaseException as exc:
         phase = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed'
         stopped = []
@@ -450,7 +561,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             logs.warning(f'{type(exc).__name__}: {exc}')
             if not isinstance(exc, (KeyboardInterrupt, TaskFailure)):
                 logs.engine_error(f'{type(exc).__name__}: {exc}')
-            atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out)))
+            atomic_json(out / '.tb-lite/status.json', frame(display, tasks, config, budget, run_id, phase, started, events, recovery, host.read(out)))
         except BaseException as write_error:
             cleanup_errors.append(str(write_error))
         for message in cleanup_errors:
@@ -487,7 +598,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             pending_cleanup = safe_path(out / '.tb-lite/cleanup')
             if phase == 'success' and pending_cleanup.exists() and any(pending_cleanup.iterdir()):
                 raise RuntimeError('Не подтверждена очистка контейнеров; состояние сохранено для --resume')
-            atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\ntasks={len(tasks)}\n' +
+            atomic_text(out / 'summary.txt', f'run={run_id}\nstatus={phase}\ntasks={getattr(tasks, "total", len(tasks))}\n' +
                         ''.join(f'{s}={sum(t.state == s for t in tasks.values())}\n' for s in sorted(TERMINAL)))
             if phase == 'success' and registry_run:
                 from report_registry import seal
@@ -503,8 +614,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 meter.finish_engine(tasks, state, run_id, phase)
             state.finish_run(run_id, phase)
             atomic_json(out / '.tb-lite/run.json', dict(id=run_id, pid=os.getpid(), version=__version__, phase=phase))
-            data = snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
+            data = frame(display, tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
             atomic_json(out / '.tb-lite/status.json', data)
-            with Display(config) as final_display:
-                final_display.update(data, final=True)
+            display.update(data, final=True)
     return 0 if phase == 'success' else (130 if phase == 'interrupted' else 1)

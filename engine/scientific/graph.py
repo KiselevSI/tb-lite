@@ -14,14 +14,25 @@ REPORT_DEPS = {'samples': [], 'fastp': [], 'general': ['samples'], 'profiler': [
                'final': ['fastp', 'general', 'profiler', 'spoligo', 'filter', 'tblg', 'tbmix']}
 
 
-def build(config):
+def build(config, items=None):
+    tasks = {}
+    if items is None:
+        items = records(config)
+    for window, _ in compile_windows(config, items, 0):
+        tasks.update((t.key, t) for t in window)
+    return tasks
+
+
+def compile_windows(config, items, window_size, input_base=None):
+    """Emit the existing DAG in scheduling order. Cohort dependency order is stable."""
     p, mode = config['pipeline'], config['workflow']
-    items = records(config)
+    item_ids = {item['id'] for item in items}
     membership = {item['id']: index // p['batch_size'] + 1 for index, item in enumerate(items)} if p['batch_size'] else {}
     batch_numbers = sorted(set(membership.values()))
     if batch_numbers and p['resume_from'] > len(batch_numbers):
         raise ConfigError(f'resume_from вне диапазона 1..{len(batch_numbers)}')
     tasks = {}
+    ready = []
     code = [str(path.relative_to(ROOT)) for path in sorted((ROOT / 'engine/scientific').iterdir()) if path.is_file()]
     code += ['bin/' + name for name in ('batch_report_tasks.py', 'report_resume.py', 'report_io.py',
              'build_metrics_table.py', 'filter_table_by_samples.py', 'profiler_parser.py', 'merge_snp_shards.sh',
@@ -43,7 +54,7 @@ def build(config):
                     environment=env, resources=resources, error_strategy='retry_terminate', max_retries=1,
                     publish={'public': {'path': '', 'policy': 'keep'}}, enabled=True,
                     command=['bash', 'scientific-command.sh'], code=code,
-                    scope='item' if item in items else 'cohort', join=join,
+                    scope='item' if ('reads' in item or 'accession' in item or 'vcf' in item) and item['id'] in item_ids else 'cohort', join=join,
                     condition=condition, external=[p[k] for k in assets if p[k]],
                     max_forks=2 if op == 'kraken' else 6 if gib == 8 else 12, **extra)
         if op == 'multiqc' and p['multiqc_config'] == str(ROOT / 'assets/multiqc/multiqc_config.yaml'):
@@ -58,10 +69,17 @@ def build(config):
             spec['network'] = True
         if op in ('reference_index', 'freebayes'):
             spec['memory_per_attempt'] = True
-        task = Task(f'{name}:{item["id"]}', spec, dict(item), tuple(t.key for t in needs))
+        record = item if window_size and spec['scope'] == 'item' else dict(item)
+        task = Task(f'{name}:{item["id"]}', spec, record, tuple(t.key for t in needs))
         if task.key in tasks:
             raise ConfigError(f'Duplicate scientific task: {task.key}')
+        if batch_numbers:
+            if spec['scope'] == 'item':
+                spec['batch'] = membership[item['id']]
+            elif not spec.get('batch') and op not in ('reference_index', 'reference_fai', 'sra_settings'):
+                spec['batch_final'] = True
         tasks[task.key] = task
+        ready.append(task)
         return task
 
     def annotate(vcf, item, *, matrix=False):
@@ -78,7 +96,11 @@ def build(config):
         fai = add('reference_fai', assets=('reference',))
         sra_settings = add('sra_settings') if p['input_mode'] == 'sra' else None
         db_reads = {1: [], 2: []}
-        for item in items:
+        batch_diagnostics, batch_shards = [], []
+        validation_start = annotation_start = window_start = 0
+        for position, item in enumerate(items, 1):
+            if window_size and 'reads' in item:
+                item['reads'] = [str(((input_base or Path.cwd()) / path).resolve()) for path in item['reads']]
             entry = []
             if sra_settings:
                 prefetch = add('sra_prefetch', item, [sra_settings])
@@ -128,14 +150,27 @@ def build(config):
                     bracken = add('bracken', item, [classified], name=f'bracken_db{db}', db=db, assets=(key,))
                     db_reads[db].append(add('unclassified', item, [classified, bracken], name=f'unclassified_db{db}', db=db))
                     metrics.append(classified)
+            end_batch = bool(batch_numbers) and (position % p['batch_size'] == 0 or position == len(items))
+            if end_batch:
+                batch = membership[item['id']]
+                diagnosis = add('diagnostics', {'id': f'batch_{batch}'}, validations[validation_start:],
+                                join=True, batch=batch, pipeline_overrides={'batch_tag': f'batch_{batch}'})
+                batch_diagnostics.append(tasks.pop(diagnosis.key))
+                if not p['skip_snp_db']:
+                    shard = add('shards', {'id': f'batch_{batch}', 'tag': f'batch_{batch}'},
+                                annotated[annotation_start:], join=True, batch=batch)
+                    batch_shards.append(tasks.pop(shard.key))
+                validation_start, annotation_start = len(validations), len(annotated)
+            if window_size and (end_batch or position - window_start == window_size or position == len(items)):
+                yield ready, end_batch
+                ready = []
+                window_start = position
         for db, inputs in db_reads.items():
             if inputs:
                 kraken_combined.append(add('combine_bracken', needs=inputs, name=f'combine_db{db}', db=db, join=True))
         add('diagnostics', needs=validations, join=True)
-        for batch in batch_numbers:
-            add('diagnostics', {'id': f'batch_{batch}'},
-                [t for t in validations if membership[t.item['id']] == batch], join=True, batch=batch,
-                pipeline_overrides={'batch_tag': f'batch_{batch}'})
+        # Insert batch tails at their historical positions in the final wait_for.
+        tasks.update((t.key, t) for t in batch_diagnostics)
     elif mode in ('annotation', 'matrix'):
         if mode == 'matrix':
             fai = add('reference_fai', assets=('reference',))
@@ -172,9 +207,8 @@ def build(config):
         add('matrix_clean', needs=[table], assets=('h37rv_feature_table',))
     if mode == 'wgs' and not p['skip_snp_db']:
         if batch_numbers:
-            shards = [add('shards', {'id': f'batch_{batch}', 'tag': f'batch_{batch}'},
-                          [t for t in annotated if membership[t.item['id']] == batch], join=True, batch=batch)
-                      for batch in batch_numbers]
+            shards = batch_shards
+            tasks.update((t.key, t) for t in shards)
             if not config['reports']['skip']:
                 add('snp_finalize', needs=shards, join=True)
         else:
@@ -201,20 +235,15 @@ def build(config):
     for task in tasks.values():
         if task.module['adapter'] in ('report', 'multiqc'):
             task.module['wait_for'] = scientific
-    if batch_numbers:
-        for task in tasks.values():
-            if task.module['scope'] == 'item' and task.item['id'] in membership:
-                task.module['batch'] = membership[task.item['id']]
-            elif not task.module.get('batch') and task.module['adapter'] not in ('reference_index', 'reference_fai', 'sra_settings'):
-                task.module['batch_final'] = True
     unknown = set(p['resources']) - set(PROGRAMS) - {t.module['name'] for t in tasks.values()}
     if unknown:
         raise ConfigError(f'Неизвестные ресурсные overrides: {sorted(unknown)}')
-    for task in tasks.values():
-        for path in task.module['external']:
+    if not window_size:
+        for path in {path for t in tasks.values() for path in t.module['external']}:
             if not Path(path).exists():
-                raise ConfigError(f'{task.key}: отсутствует ресурс {path}')
-    return tasks
+                raise ConfigError(f'Отсутствует ресурс {path}')
+    if ready:
+        yield ready, False
 
 
 def skip_reason(task, tasks, config):
