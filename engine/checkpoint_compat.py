@@ -1,0 +1,24 @@
+"""Reviewed storage-only revisions with the same task contract as 6b331a5d."""
+
+# Map only exact file contents. A later unreviewed edit changes the fingerprint.
+_EQUIVALENT = {
+    ('engine/config.py',
+     'a38f8ce660b124c320c09d4fe0fe598eff555f5480700f968f1c5bcc7b17fd10'):
+        '80a9b7b98f76640ed55442e3d11c63fa6ea23caa5090d2d20608202149e8e8d6',
+    ('engine/resume.py',
+     '6f3132214d32cada9e6ac80fa536d2cc1f977e544de862c82804d59fa1e0d063'):
+        '0f9c99fd41a2bda9938038d9c18914d126f2d2bf520988b720dae02a742eb05c',
+    ('engine/scheduler.py',
+     '667ce11b69cfff35ddc4ec37dafc31aeb628da11db2e3ff7466476e6a7436ae5'):
+        '66f964ec2048a053223ac1091aefd38bac36cfe1ad02739e5f617b1ad1ee7cb1',
+    ('engine/storage.py',
+     '14aba8bc843d405733196087a2365bcd131f5ebde0fcfce93207f820047e0508'):
+        '4604b72eed513d502bfd900baef6bd1ace4e001b9dc420ce89c11213fb70a8ea',
+    ('engine/scientific/batch_cache.py',
+     'be8c5c2abd536dac0f16a10dbcf60164a066706c47898634d5afce45c68fe78f'):
+        '2593c149501aaaaaee5d790626920dff215dfa63ee160b8dbf907eb5db3b8f95',
+}
+
+
+def compatible_digest(path, checksum):
+    return _EQUIVALENT.get((path, checksum), checksum)

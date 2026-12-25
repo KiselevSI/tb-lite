@@ -1,6 +1,7 @@
 """Synthetic batch receipts, cleanup interruption and durable publication paths."""
 import copy
 import json
+import os
 import shutil
 from pathlib import Path
 from unittest.mock import patch
@@ -47,11 +48,11 @@ class CompletedBatch(ScientificFixture):
         self.task.attempt, self.task.started, self.task.queued = 1, 1, 0
         self.task.state = 'running'
         self.state.attempt_start('synthetic', self.task)
-        self.task.artifacts = publish(self.task, self.out, 'synthetic', self.state)
+        self.cache = self.manager()
+        self.task.artifacts = publish(self.task, self.out, 'synthetic', self.state, checks=self.cache.checks(1))
         self.task.state = 'success'
         self.state.attempt_end('synthetic', self.task)
         self.state.save(self.task)
-        self.cache = self.manager()
 
     def manager(self, tasks=None, **changes):
         tasks = tasks or self.tasks
@@ -63,6 +64,53 @@ class CompletedBatch(ScientificFixture):
         task = copy.copy(self.task)
         task.state, task.fingerprint, task.artifacts = 'pending', '', {}
         return {task.key: task}
+
+    def test_unchanged_files_are_not_read_again_and_report_all_phases(self):
+        phases = []
+        self.cache.progress.notify = lambda activity, changed: phases.append(activity.copy())
+        with patch('engine.storage.digest', side_effect=AssertionError('unexpected payload read')):
+            self.assertEqual(self.cache.complete(), [1])
+        self.assertEqual(list(dict.fromkeys(op['phase'] for op in phases)),
+                         ['verify', 'signature', 'checkpoint', 'check_cleanup', 'clean'])
+        self.assertTrue(all(op['number'] == 1 and op['bytes_read'] == 0 for op in phases))
+        self.assertFalse(self.cache.observed)
+
+    def test_metadata_change_only_rehashes_changed_member_once(self):
+        private = Path(self.task.artifacts['data']['path']) / 'private.bam'
+        info = private.stat()
+        os.utime(private, ns=(info.st_atime_ns, info.st_mtime_ns - 1_000_000_000))
+        with patch('engine.storage.digest', wraps=digest) as reads:
+            self.assertEqual(self.cache.complete(), [1])
+        self.assertEqual([call.args[0] for call in reads.call_args_list], [private])
+
+    def test_same_size_publication_change_preserves_batch(self):
+        public = self.out / 'fastp/A/A.fastp.json'
+        info = public.stat()
+        public.write_bytes(b'[]')
+        os.utime(public, ns=(info.st_atime_ns, info.st_mtime_ns))
+        with self.assertRaisesRegex(RuntimeError, 'кэш сохранён'):
+            self.cache.complete()
+        self.assertIsNone(self.state.batch_checkpoint(1))
+        self.assertTrue(Path(self.task.artifacts['data']['path']).is_dir())
+
+    def test_strict_checkpoint_reads_each_member_once(self):
+        self.c['storage']['batch_verify'] = 'full'
+        with patch('engine.storage.digest', wraps=digest) as reads:
+            self.assertEqual(self.cache.complete(), [1])
+        paths = [call.args[0].name for call in reads.call_args_list]
+        self.assertCountEqual(paths, ['private.bam', 'second.txt', 'versions.tsv', 'A.fastp.json'])
+
+    def test_new_private_file_after_checkpoint_prevents_cleanup(self):
+        private = Path(self.task.artifacts['data']['path'])
+        save = self.state.save_batch_checkpoint
+        def add_file(number, receipt):
+            save(number, receipt)
+            (private / 'unexpected').write_text('preserve')
+        with patch.object(self.state, 'save_batch_checkpoint', side_effect=add_file):
+            with self.assertRaisesRegex(RuntimeError, 'Кэш изменён'):
+                self.cache.complete()
+        self.assertEqual((private / 'unexpected').read_text(), 'preserve')
+        self.assertTrue(self.task.work.parent.exists())
 
     def test_completed_batch_prunes_and_restores_without_private_files(self):
         before = self.task.fingerprint
@@ -124,6 +172,16 @@ class CompletedBatch(ScientificFixture):
                 manager.restore(1)
                 self.assertEqual(manager.invalid, {self.task.key})
 
+    def test_legacy_task_fingerprints_and_unknown_revision(self):
+        # The producer on codex/batch-reports at 6b331a5d used raw file digests.
+        from engine.checkpoint_compat import compatible_digest
+        from engine.resume import code_signature, script_digest
+        self.assertEqual(code_signature()['scheduler.py'],
+                         '66f964ec2048a053223ac1091aefd38bac36cfe1ad02739e5f617b1ad1ee7cb1')
+        self.assertEqual(script_digest('engine/scientific/batch_cache.py'),
+                         '2593c149501aaaaaee5d790626920dff215dfa63ee160b8dbf907eb5db3b8f95')
+        self.assertEqual(compatible_digest('engine/scheduler.py', 'other-content'), 'other-content')
+
     def test_keep_temp_and_unowned_cleanup_paths(self):
         self.c['storage']['keep_temp'] = True
         self.assertEqual(self.cache.complete(), [])
@@ -135,12 +193,12 @@ class CompletedBatch(ScientificFixture):
         bad = copy.deepcopy(receipt)
         bad['cleanup'][0]['path'] = str(path)
         with self.assertRaisesRegex(RuntimeError, 'чужого кэша'):
-            self.cache.clean(bad)
+            self.cache.clean(bad, 1)
         self.assertEqual(path.read_text(), '{}')
         data = Path(receipt['cleanup'][0]['path'])
         data.symlink_to(self.assets, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, 'Ссылки'):
-            self.cache.clean(receipt)
+            self.cache.clean(receipt, 1)
         self.assertTrue(self.assets.is_dir())
 
     def test_report_sources_use_manifest_without_scanning(self):

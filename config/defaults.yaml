@@ -20,6 +20,7 @@ resources:
   max_jobs: null
 storage:
   min_free_disk: 100MB
+  batch_verify: auto
   hash_workers: 8
   keep_temp: false
 errors:

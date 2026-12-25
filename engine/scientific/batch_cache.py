@@ -5,12 +5,14 @@ import json
 import os
 import shutil
 from collections import ChainMap
+from functools import cache
 from pathlib import Path
 
+from ..batch_progress import BatchProgress
 from ..executor import task_slug
 from ..model import GOOD
-from ..resume import fingerprint
-from ..storage import atomic_json, safe_path, sync_directory, tree_files, valid_artifacts
+from ..resume import fingerprint, script_digest
+from ..storage import FileChecks, atomic_json, safe_path, sync_directory, tree_files, valid_artifacts
 
 # Small decisions/paths/counts are state needed by diagnostics and optional matrix.
 # No reads, alignments or variant payloads live in these control outputs.
@@ -18,14 +20,28 @@ CONTROL = {'validate_raw', 'validate_trimmed', 'validate_final', 'gate', 'sra_la
 
 
 class BatchCache:
-    def __init__(self, config, tasks, groups, state, out, environments, code, input_hash):
+    def __init__(self, config, tasks, groups, state, out, environments, code, input_hash, progress=None):
         self.config, self.tasks, self.groups, self.state, self.out = config, tasks, groups, state, out
         self.environments, self.code, self.input_hash = environments, code, input_hash
+        self.progress = BatchProgress(progress)
+        self.observed = {}
         self.checked, self.confirmed, self.invalid = set(), set(), set()
 
-    def signature(self, group, tasks):
-        values = {t.key: fingerprint(t, self.config, tasks, self.environments[t.module['environment']],
-                                     self.code, self.input_hash) for t in group}
+    def checks(self, number):
+        if number is None or self.config['storage']['keep_temp']:
+            return None
+        if number not in self.observed:
+            self.observed[number] = FileChecks(self.progress.reading)
+        return self.observed[number]
+
+    def signature(self, number, group, tasks):
+        # The same adapter scripts occur in thousands of task fingerprints.
+        script_hash = cache(script_digest)
+        values = {}
+        for index, task in enumerate(group):
+            self.progress.step(number, 'signature', index, len(group), task.key)
+            values[task.key] = fingerprint(task, self.config, tasks, self.environments[task.module['environment']],
+                                           self.code, self.input_hash, script_hash=script_hash)
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
     def restore(self, number):
@@ -51,22 +67,26 @@ class BatchCache:
             view = ChainMap(candidates, self.tasks)
             external = {key for t in group for key in t.needs if key not in keys}
             valid = all(self.tasks[key].state in GOOD for key in external)
-            valid = valid and self.signature(group, view) == receipt['signature']
-            valid = valid and all(t.state in GOOD | {'skipped'} and
-                (t.state == 'skipped' or valid_artifacts(t.artifacts, allow_pruned=True)) for t in candidates.values())
+            valid = valid and self.signature(number, group, view) == receipt['signature']
+            if valid:
+                valid = self.verify(number, candidates.values(), allow_pruned=True)
         if not valid:
             # Private files are gone. Never restore only the early/control tasks
             # of an invalid completed batch and leave consumers with stale paths.
             self.invalid.update(keys)
             self.state.forget_batch_checkpoint(number, keys)
+            self.observed.pop(number, None)
+            self.progress.current = {}
             return
         if not self.config['storage']['keep_temp']:
-            self.clean(receipt)
+            self.clean(receipt, number)
         for task in group:
             candidate = candidates[task.key]
             task.fingerprint, task.artifacts, task.reason = candidate.fingerprint, candidate.artifacts, candidate.reason
             task.state = 'restored' if candidate.state in GOOD else 'skipped'
         self.confirmed.add(number)
+        self.observed.pop(number, None)
+        self.progress.current = {}
 
     def cleanup_plan(self, group, snapshots):
         paths = []
@@ -84,11 +104,13 @@ class BatchCache:
                                   kind='work', key=row['key']))
         return paths
 
-    def clean(self, receipt):
+    def clean(self, receipt, number):
         # Validate the entire deletion plan before deleting anything. Never glob
         # previous generations, results, shared references or another run's data.
         paths = []
-        for entry in receipt['cleanup']:
+        checks = self.checks(number)
+        for index, entry in enumerate(receipt['cleanup']):
+            self.progress.step(number, 'check_cleanup', index, len(receipt['cleanup']), entry['key'])
             path = safe_path(entry['path'])
             slug = task_slug(entry['key'])
             if entry['key'] not in receipt['tasks']:
@@ -99,17 +121,17 @@ class BatchCache:
                 descriptor = receipt['tasks'][entry['key']]['artifacts']['data']
                 if not descriptor.get('pruned') or descriptor['path'] != str(path) or descriptor['files'] != entry['files']:
                     raise RuntimeError(f'Кэш не подтверждён контрольной точкой: {path}')
-                if path.exists() and tree_files(path) != entry['files']:
+                if path.exists() and (not path.is_dir() or tree_files(path, checks=checks) != entry['files']):
                     raise RuntimeError(f'Кэш изменён после завершения батча, сохранён: {path}')
                 deleting = safe_path(path.with_name('data.deleting'))
                 marker = safe_path(path.with_name('data.cleanup.json'))
                 if marker.exists() and json.loads(marker.read_text()) != entry:
                     raise RuntimeError(f'Не подтверждён маркер очистки: {marker}')
                 if deleting.exists():
-                    if not marker.is_file() or path.exists():
+                    if not deleting.is_dir() or not marker.is_file() or path.exists():
                         raise RuntimeError(f'Не подтверждена незавершённая очистка: {deleting}')
                     # A crash during rmtree leaves a subset, never new content.
-                    if any(entry['files'].get(k) != v for k, v in tree_files(deleting).items()):
+                    if any(entry['files'].get(k) != v for k, v in tree_files(deleting, checks=checks).items()):
                         raise RuntimeError(f'Изменены данные незавершённой очистки: {deleting}')
                 if path.exists() or deleting.exists() or marker.exists():
                     paths.append((path, deleting, marker, entry))
@@ -122,7 +144,8 @@ class BatchCache:
                     paths.append((path, None, None, entry))
             else:
                 raise RuntimeError(f'Неизвестный тип очистки: {entry}')
-        for path, deleting, marker, entry in paths:
+        for index, (path, deleting, marker, entry) in enumerate(paths):
+            self.progress.step(number, 'clean', index, len(paths), entry['key'])
             if deleting is not None:
                 if path.exists():
                     atomic_json(marker, entry)
@@ -135,6 +158,15 @@ class BatchCache:
                 shutil.rmtree(path)
             sync_directory(path.parent)
 
+    def verify(self, number, group, *, allow_pruned=False):
+        checks = self.checks(number)
+        for index, task in enumerate(group):
+            self.progress.step(number, 'restore' if allow_pruned else 'verify', index, len(group), task.key)
+            if task.state != 'skipped' and (task.state not in GOOD or
+                    not valid_artifacts(task.artifacts, allow_pruned=allow_pruned, checks=checks)):
+                return False
+        return True
+
     def complete(self):
         completed = []
         if self.config['storage']['keep_temp']:
@@ -142,19 +174,27 @@ class BatchCache:
         for number, group in sorted(self.groups.items()):
             if number in self.confirmed or not all(t.state in GOOD | {'skipped'} for t in group):
                 continue
-            if any(t.state in GOOD and not valid_artifacts(t.artifacts) for t in group):
+            if self.config['storage']['batch_verify'] == 'full':
+                self.observed.pop(number, None)
+            if not self.verify(number, group):
                 raise RuntimeError(f'Не подтверждены результаты батча {number}; кэш сохранён')
+            signature = self.signature(number, group, self.tasks)
+            self.progress.step(number, 'checkpoint', 0, 1)
             snapshots = {t.key: dict(fingerprint=t.fingerprint, status=t.state, reason=t.reason,
                                     artifacts=copy.deepcopy(t.artifacts)) for t in group}
-            receipt = dict(version=1, signature=self.signature(group, self.tasks), tasks=snapshots,
+            receipt = dict(version=1, signature=signature, tasks=snapshots,
                            cleanup=self.cleanup_plan(group, snapshots))
             self.state.save_batch_checkpoint(number, receipt)
             for task in group:
                 task.artifacts = snapshots[task.key]['artifacts']
-            self.clean(receipt)
+            self.clean(receipt, number)
             self.confirmed.add(number)
+            self.observed.pop(number, None)
+            self.progress.current = {}
             completed.append(number)
         return completed
 
     def valid(self, task):
-        return valid_artifacts(task.artifacts, allow_pruned=task.module.get('batch') in self.confirmed)
+        # A fresh verifier reads durable outputs again at finalization.
+        checks = FileChecks(self.progress.reading) if self.progress.current else None
+        return valid_artifacts(task.artifacts, allow_pruned=task.module.get('batch') in self.confirmed, checks=checks)

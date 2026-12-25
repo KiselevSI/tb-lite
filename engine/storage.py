@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,18 +22,66 @@ def digest(path, progress=None):
     return value.hexdigest()
 
 
-def tree_files(path, progress=None):
+def _file_stamp(info):
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('Ожидался обычный файл')
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class FileChecks:
+    """Reuse verified file contents within one process and batch."""
+
+    def __init__(self, progress=None):
+        self.verified = {}
+        self.progress = progress
+
+    def checksum(self, path, progress=None):
+        before = _file_stamp(path.lstat())
+        if before in self.verified:
+            if self.progress:
+                self.progress(path, 0)
+            return self.verified[before]
+        checksum = digest(path, progress or self.progress)
+        if _file_stamp(path.lstat()) != before:
+            raise OSError(f'Файл изменился во время проверки: {path}')
+        self.verified[before] = checksum
+        return checksum
+
+    def copy(self, source, stream, expected):
+        # Hash the bytes already passing through the publication copy.
+        value = hashlib.sha256()
+        with source.open('rb') as src:
+            for chunk in iter(lambda: src.read(1024 * 1024), b''):
+                stream.write(chunk)
+                value.update(chunk)
+        if value.hexdigest() != expected:
+            raise OSError(f'Файл изменился во время публикации: {source}')
+        stream.flush()
+        return _file_stamp(os.fstat(stream.fileno()))
+
+    def published(self, dest, copied, checksum):
+        # rename can change ctime. Check identity, size and mtime of the copy.
+        current = _file_stamp(dest.lstat())
+        if current[:-1] != copied[:-1]:
+            raise OSError(f'Файл изменился во время публикации: {dest}')
+        self.verified[current] = checksum
+
+
+def tree_files(path, progress=None, *, checks=None):
     """Inventory a declared output tree only; never scan the results root."""
     path = safe_path(path)
     files = {}
-    for parent, directories, names in os.walk(path, followlinks=False):
+    def walk_error(exc):
+        raise exc
+    checksum = checks.checksum if checks is not None else digest
+    for parent, directories, names in os.walk(path, followlinks=False, onerror=walk_error):
         for name in sorted(directories + names):
             child = safe_path(Path(parent) / name)
             if not child.is_dir() and not child.is_file():
                 raise ValueError(f'Unsupported output type: {child}')
         for name in sorted(names):
             child = Path(parent) / name
-            files[child.relative_to(path).as_posix()] = digest(child, progress)
+            files[child.relative_to(path).as_posix()] = checksum(child, progress)
     return dict(sorted(files.items()))
 
 
@@ -40,14 +89,15 @@ def tree_digest(files):
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
-def _publish_file(source, dest, relative, checksum, task, out, run, state):
+def _publish_file(source, dest, relative, checksum, task, out, run, state, checks):
     dest = safe_path(dest)
     owner = state.owner(relative)
     if owner and owner != task.key:
         raise RuntimeError(f'Публикация {relative} принадлежит задаче {owner}')
     if dest.exists() and not owner:
         raise RuntimeError(f'Защищён существующий пользовательский файл: {dest}')
-    if dest.exists() and digest(dest) != checksum:
+    same = dest.exists() and (checks.checksum(dest) if checks else digest(dest)) == checksum
+    if dest.exists() and not same:
         history = safe_path(out / '.tb-lite/history' / run / relative)
         history.parent.mkdir(parents=True, exist_ok=True)
         if not history.exists():
@@ -57,12 +107,15 @@ def _publish_file(source, dest, relative, checksum, task, out, run, state):
             sync_directory(history.parent)
     state.claim(relative, task.key, checksum)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if not dest.exists() or digest(dest) != checksum:
+    if not same:
         with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
             staging = Path(stream.name)
             try:
-                with source.open('rb') as src:
-                    shutil.copyfileobj(src, stream)
+                if checks:
+                    copied = checks.copy(source, stream, checksum)
+                else:
+                    with source.open('rb') as src:
+                        shutil.copyfileobj(src, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             except BaseException:
@@ -70,6 +123,8 @@ def _publish_file(source, dest, relative, checksum, task, out, run, state):
                 raise
         try:
             os.replace(staging, dest)
+            if checks:
+                checks.published(dest, copied, checksum)
             sync_directory(dest.parent)
         finally:
             staging.unlink(missing_ok=True)
@@ -161,12 +216,12 @@ def output_lock(out):
             os.close(fd)
 
 
-def publish(task, out, run, state):
+def publish(task, out, run, state, *, checks=None):
     artifacts = {}
     for alias, name in task.module['outputs'].items():
         source = safe_path(task.work / name)
         if source.is_dir():
-            files = tree_files(source)
+            files = tree_files(source, checks=checks)
             spec = task.module['publish'].get(alias)
             published = {}
             if spec and spec['policy'] == 'keep':
@@ -174,7 +229,7 @@ def publish(task, out, run, state):
                 for member, checksum in files.items():
                     relative = str(Path(prefix) / member) if prefix else member
                     dest = safe_path(out / relative)
-                    _publish_file(source / member, dest, relative, checksum, task, out, run, state)
+                    _publish_file(source / member, dest, relative, checksum, task, out, run, state, checks)
                     published[relative] = checksum
             if task.module.get('adapter') and alias == 'public' and spec and not spec['path']:
                 # Scientific consumers use the exact publication manifest. Keep
@@ -242,7 +297,8 @@ def publish(task, out, run, state):
     return artifacts
 
 
-def valid_artifacts(artifacts, *, allow_pruned=False):
+def valid_artifacts(artifacts, *, allow_pruned=False, checks=None):
+    file_digest = checks.checksum if checks is not None else digest
     try:
         for value in artifacts.values():
             if value.get('pruned'):
@@ -255,18 +311,18 @@ def valid_artifacts(artifacts, *, allow_pruned=False):
                     return False
                 for name, checksum in value['files'].items():
                     member = safe_path(path / name)
-                    if not member.is_relative_to(path) or not member.is_file() or digest(member) != checksum:
+                    if not member.is_relative_to(path) or not member.is_file() or file_digest(member) != checksum:
                         return False
             elif value.get('kind') == 'directory':
-                if not path.is_dir() or tree_files(path) != value['files'] or tree_digest(value['files']) != value['sha256']:
+                if not path.is_dir() or tree_files(path, checks=checks) != value['files'] or tree_digest(value['files']) != value['sha256']:
                     return False
                 # Cache path is OUT/.tb-lite/cache/RUN/TASK/ALIAS.
                 out = path.parents[4]
                 for name, checksum in value.get('publications', {}).items():
                     published = safe_path(out / name)
-                    if not published.is_file() or digest(published) != checksum:
+                    if not published.is_file() or file_digest(published) != checksum:
                         return False
-            elif not path.is_file() or digest(path) != value['sha256']:
+            elif not path.is_file() or file_digest(path) != value['sha256']:
                 return False
         return True
     except (OSError, ValueError, KeyError, TypeError):

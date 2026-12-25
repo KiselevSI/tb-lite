@@ -170,6 +170,30 @@ def progress_rows(data, mode, width):
     return fitted(header, width), output
 
 
+BATCH_PHASES = {
+    'verify': 'проверка результатов', 'signature': 'проверка подписей задач',
+    'checkpoint': 'запись контрольной точки', 'check_cleanup': 'проверка каталогов для очистки',
+    'clean': 'очистка каталогов', 'restore': 'проверка сохранённых результатов',
+    'resume_tasks': 'восстановление задач', 'final_verify': 'Проверка итоговых результатов',
+}
+
+
+def batch_operation_line(op):
+    label = BATCH_PHASES.get(op['phase'], op['phase'])
+    line = f"Батч {op['number']} · {label}" if op['number'] is not None else label
+    if op['phase'] != 'checkpoint':
+        line += f" · {number(op['done'])}/{number(op['total'])}"
+    if op['bytes_read']:
+        mib = op['bytes_read'] / 1024**2
+        seconds = op.get('seconds', 0)
+        line += f" · SHA-256 {mib / 1024:.2f} GiB"
+        if seconds > 0:
+            line += f" · {mib / seconds:.0f} MiB/s"
+    if op['item']:
+        line += f" · {op['item']}"
+    return line
+
+
 def render_panel(data, width=100, mode='auto', keyboard=False, observer=False, view=None, height=None, page=0):
     width = max(1, width)
     if width < 8 or (height is not None and height < 2):
@@ -188,11 +212,15 @@ def render_panel(data, width=100, mode='auto', keyboard=False, observer=False, v
     recovery = data.get('recovery')
     if data.get('batches', {}).get('total'):
         batch = data['batches']
-        content += [f"Батчи {batch['done']}/{batch['total']} · текущий {batch['active'] or '—'}"]
+        operation = data.get('batch_operation')
+        if operation:
+            content.insert(1, batch_operation_line(operation))
+        else:
+            content += [f"Батчи {batch['done']}/{batch['total']} · текущий {batch['active'] or '—'}"]
     if recovery:
         content += [f"Resume: {recovery['restored']}/{recovery['total']} восстановлено · "
                     f"Проверить {recovery['invalid']} · Незавершённые {recovery['unfinished']}"]
-    header = [fitted(line, inner, STYLES.get(data['phase'], '') if i == 4 else '') for i, line in enumerate(content)]
+    header = [fitted(line, inner, STYLES.get(data['phase'], '') if line.startswith('Benchmark ') else '') for line in content]
     table_header, rows = progress_rows(data, mode, inner)
     footer = []
     event_limit = 3 if height is None or height >= 35 else 1
@@ -437,7 +465,8 @@ class Display:
             self.previous = key
         elif not static and (self.previous is None or data['phase'] != self.previous[0] or time.monotonic() - self.last_print >= 30):
             # Pipes/files receive bounded heartbeat lines, not entire frames.
-            self.console.print(Text(f"TB-Lite · {data['phase']} · {duration(data['elapsed'])} · {completion(data['tasks'])}"), soft_wrap=True)
+            activity = batch_operation_line(data['batch_operation']) if data.get('batch_operation') else completion(data['tasks'])
+            self.console.print(Text(f"TB-Lite · {data['phase']} · {duration(data['elapsed'])} · {activity}"), soft_wrap=True)
             self.previous, self.last_print = key, time.monotonic()
         return True
 

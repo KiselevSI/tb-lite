@@ -19,7 +19,7 @@ while (($#)); do
         --reports-only) reports=1; shift ;;
         --workflow|--workflow=*|--conda-versions|--conda-versions=*|--tools-config|--tools-config=*|--input-mode|--config|--input|--machine-profile|--print-config|--version|--max-cpus|--max-memory|--max-jobs|--min-free-disk|--error-strategy|--max-retries|--keep-temp|--skip-reports)
             engine=1; args+=("$1"); shift ;;
-        --config=*|--input=*|--machine-profile=*|--max-cpus=*|--max-memory=*|--max-jobs=*|--hash-workers|--hash-workers=*)
+        --config=*|--input=*|--machine-profile=*|--max-cpus=*|--max-memory=*|--max-jobs=*|--hash-workers|--hash-workers=*|--batch-verify|--batch-verify=*)
             engine=1; args+=("$1"); shift ;;
         --prepare-environments|--conda-cache|--conda-cache=*|--conda-cache-dir|--conda-cache-dir=*|--conda-executable|--conda-executable=*|--profiler-db|--profiler-db=*)
             engine=1; args+=("$1"); shift ;;

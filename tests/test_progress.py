@@ -37,6 +37,20 @@ def example():
 
 
 class ProgressLayoutTests(unittest.TestCase):
+    def test_batch_maintenance_in_terminal_and_observer(self):
+        data = example()
+        data['batches'] = dict(done=1, total=3, active=2)
+        data['batch_operation'] = dict(number=1, phase='clean', done=3, total=10,
+                                       item='fastp:A', bytes_read=0)
+        for observer in (False, True):
+            panel = render_panel(data, 90, keyboard=True, observer=observer, height=20).plain
+            self.assertIn('Батч 1 · очистка каталогов · 3/10 · fastp:A', panel)
+            self.assertNotIn('текущий 2', panel)
+        data['batch_operation'].update(phase='verify', bytes_read=2**30, seconds=4)
+        self.assertIn('SHA-256 1.00 GiB · 256 MiB/s', render(data, 160))
+        data['batch_operation'].update(number=None, phase='final_verify')
+        self.assertIn('Проверка итоговых результатов', render(data, 160))
+
     def test_cells_and_columns_align_at_all_widths(self):
         data = example()
         data['groups'][0]['label'] = 'Очень длинное имя этапа 界界'

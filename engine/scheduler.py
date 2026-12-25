@@ -174,7 +174,28 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
         input_hash = input_signature(config, tasks, hash_progress)
 
     from .scientific.batch_cache import BatchCache
-    batch_cache = BatchCache(config, tasks, batch_groups, state, out, environments, code, input_hash)
+    last_update = 0
+
+    def save_status(display, force=False, maintenance=None):
+        nonlocal last_update
+        now = time.monotonic()
+        interval = config['display']['refresh_interval']
+        if maintenance:
+            interval = max(0.5, interval)
+        if not force and now - last_update < interval:
+            return
+        data = snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
+        if maintenance:
+            data['batch_operation'] = dict(maintenance)
+        atomic_json(out / '.tb-lite/status.json', data)
+        display.update(data, final=bool(force and not maintenance))
+        last_update = time.monotonic()
+
+    def maintenance_status(activity, changed):
+        save_status(display, force=changed, maintenance=activity)
+
+    batch_cache = BatchCache(config, tasks, batch_groups, state, out, environments, code, input_hash,
+                             progress=maintenance_status)
 
     def event(task, message=''):
         events.append(f'{datetime.now().strftime("%H:%M:%S")} {task.key} {task.state} {message}')
@@ -182,65 +203,61 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
         state.event(run_id, task.key, task.state, message)
         state.save(task)
 
-    for task in tasks.values():
-        task.queued = started
-        previous = state.previous(task.key)
-        number = task.module.get('batch')
-        if resume and number:
-            batch_cache.restore(number)
-            if number in batch_cache.confirmed:
-                recovery['restored' if task.state in GOOD else 'unfinished'] += 1
-                event(task, 'Проверена контрольная точка завершённого батча и SHA-256 публикаций')
+    with Display(config) as display:
+        processed = dict.fromkeys(batch_groups, 0)
+        for task in tasks.values():
+            task.queued = started
+            previous = state.previous(task.key)
+            number = task.module.get('batch')
+            if resume and number:
+                batch_cache.restore(number)
+                if previous and previous['status'] in GOOD and number not in batch_cache.confirmed:
+                    batch_cache.progress.step(number, 'resume_tasks', processed[number], len(batch_groups[number]), task.key)
+                processed[number] += 1
+                if number in batch_cache.confirmed:
+                    recovery['restored' if task.state in GOOD else 'unfinished'] += 1
+                    event(task, 'Проверена контрольная точка завершённого батча и SHA-256 публикаций')
+                    continue
+                if task.key in batch_cache.invalid:
+                    recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
+                    state.save(task)
+                    continue
+            if resume and task.module.get('adapter') and all(tasks[k].state in TERMINAL for k in task.needs):
+                join = task.module.get('join', False)
+                missing = [tasks[k] for k in task.needs if tasks[k].state not in GOOD and not
+                           (join is True or (isinstance(join, list) and k in join))]
+                if missing and all(t.state == 'skipped' for t in missing):
+                    task.state, task.reason = 'skipped', 'Штатный пропуск обязательного входа'
+                elif missing and task.module.get('batch', config['pipeline']['resume_from']) < config['pipeline']['resume_from']:
+                    task.state, task.reason = 'blocked', 'Разрешённый прежний сбой обязательного входа'
+                elif not missing:
+                    from .scientific.graph import skip_reason
+                    reason = skip_reason(task, tasks, config)
+                    if reason:
+                        task.state, task.reason = 'skipped', reason
+            if task.state in ('skipped', 'blocked'):
+                event(task, task.reason)
+                if recovery:
+                    recovery['unfinished'] += 1
                 continue
-            if task.key in batch_cache.invalid:
-                recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
-                state.save(task)
-                continue
-        if resume and task.module.get('adapter') and all(tasks[k].state in TERMINAL for k in task.needs):
             join = task.module.get('join', False)
-            missing = [tasks[k] for k in task.needs if tasks[k].state not in GOOD and not
-                       (join is True or (isinstance(join, list) and k in join))]
-            if missing and all(t.state == 'skipped' for t in missing):
-                task.state, task.reason = 'skipped', 'Штатный пропуск обязательного входа'
-            elif missing and task.module.get('batch', config['pipeline']['resume_from']) < config['pipeline']['resume_from']:
-                task.state, task.reason = 'blocked', 'Разрешённый прежний сбой обязательного входа'
-            elif not missing:
-                from .scientific.graph import skip_reason
-                reason = skip_reason(task, tasks, config)
-                if reason:
-                    task.state, task.reason = 'skipped', reason
-        if task.state in ('skipped', 'blocked'):
-            event(task, task.reason)
+            if all(tasks[key].state in GOOD or (tasks[key].state in TERMINAL and
+                   (join is True or (isinstance(join, list) and key in join))) for key in task.needs):
+                task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
+                if resume and restore(task, previous, checks=batch_cache.checks(number)):
+                    recovery['restored'] += 1
+                    event(task, 'проверены SHA-256 и зависимости')
+                    continue
+                if resume and task.module.get('adapter') and batches.restore_ignored(task, previous, config):
+                    recovery['unfinished'] += 1
+                    event(task, 'Сохранён подтверждённый сбой с политикой ignore; предыдущий батч не пересчитывается')
+                    continue
             if recovery:
-                recovery['unfinished'] += 1
-            continue
-        join = task.module.get('join', False)
-        if all(tasks[key].state in GOOD or (tasks[key].state in TERMINAL and
-               (join is True or (isinstance(join, list) and key in join))) for key in task.needs):
-            task.fingerprint = fingerprint(task, config, tasks, environments[task.module['environment']], code, input_hash)
-            if resume and restore(task, previous):
-                recovery['restored'] += 1
-                event(task, 'проверены SHA-256 и зависимости')
-                continue
-            if resume and task.module.get('adapter') and batches.restore_ignored(task, previous, config):
-                recovery['unfinished'] += 1
-                event(task, 'Сохранён подтверждённый сбой с политикой ignore; предыдущий батч не пересчитывается')
-                continue
-        if recovery:
-            recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
-        state.save(task)
-    atomic_json(out / '.tb-lite/recovery.json', recovery)
-    batches.validate_resume(batch_groups, config.get('pipeline', {}).get('resume_from', 1))
-    last_update = 0
-
-    def save_status(display, force=False):
-        nonlocal last_update
-        if not force and time.monotonic() - last_update < config['display']['refresh_interval']:
-            return
-        last_update = time.monotonic()
-        data = snapshot(tasks, config, budget, run_id, phase, started, events, recovery, host.read(out))
-        atomic_json(out / '.tb-lite/status.json', data)
-        display.update(data, final=force)
+                recovery['invalid' if previous and previous['status'] in GOOD else 'unfinished'] += 1
+            state.save(task)
+        atomic_json(out / '.tb-lite/recovery.json', recovery)
+        batches.validate_resume(batch_groups, config.get('pipeline', {}).get('resume_from', 1))
+    batch_cache.progress.current = {}
 
     try:
         with Display(config) as display:
@@ -271,7 +288,7 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                         if missing:
                             task.reason = f'Отсутствуют обязательные outputs: {missing}'
                         else:
-                            task.artifacts = publish(task, out, run_id, state)
+                            task.artifacts = publish(task, out, run_id, state, checks=batch_cache.checks(task.module.get('batch')))
                             task.state = 'success'
                     elif code_out in task.module.get('skip_exit_codes', []):
                         task.state, task.reason = 'skipped', f'Штатный пропуск: exit {code_out}'
@@ -362,14 +379,16 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
                 save_status(display)
                 if any(t.state not in TERMINAL for t in tasks.values()):
                     time.sleep(0.03)
-            phase = 'failed' if any(t.state == 'failed' for t in tasks.values()) else 'success'
             batch_cache.complete()
-            # Required outputs are checked independently of whether reports succeeded.
-            for task in tasks.values():
-                if task.state in GOOD and not batch_cache.valid(task):
-                    raise RuntimeError(f'Нарушена целостность обязательных результатов {task.key}')
-            # Keep the observer active until all required final files are durable.
-            final_phase = phase
+            # Full final verification is independent of the batch-close policy.
+            for index, task in enumerate(tasks.values()):
+                if task.state in GOOD:
+                    if batch_groups:
+                        batch_cache.progress.step(None, 'final_verify', index, len(tasks), task.key)
+                    if not batch_cache.valid(task):
+                        raise RuntimeError(f'Нарушена целостность обязательных результатов {task.key}')
+            batch_cache.progress.current = {}
+            final_phase = 'failed' if any(t.state == 'failed' for t in tasks.values()) else 'success'
             phase = 'running'
             events.append('Финализация служебных файлов и публикаций')
             save_status(display, True)

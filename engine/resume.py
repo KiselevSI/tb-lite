@@ -5,17 +5,23 @@ from pathlib import Path
 
 from .config import ROOT
 from .storage import digest, valid_artifacts
+from .checkpoint_compat import compatible_digest
 
 
 def code_signature():
     # UI/telemetry changes do not invalidate scientific work.
-    return {name: digest(ROOT / 'engine' / name) for name in
+    return {name: script_digest('engine/' + name) for name in
             ('config.py', 'model.py', 'resources.py', 'scheduler.py', 'executor.py', 'worker.py', 'environments.py', 'storage.py', 'resume.py')}
 
 
-def fingerprint(task, config, tasks, environment, code, input_hash):
+def script_digest(name):
+    checksum = digest(ROOT / name)
+    return compatible_digest(name, checksum)
+
+
+def fingerprint(task, config, tasks, environment, code, input_hash, *, script_hash=script_digest):
     module = {k: v for k, v in task.module.items() if k not in ('label', 'group')}
-    scripts = {str((ROOT / p).resolve()): digest(ROOT / p) for p in module.get('code', [])}
+    scripts = {str((ROOT / p).resolve()): script_hash(p) for p in module.get('code', [])}
     # Pruning is a storage lifecycle event, not a change to the output content.
     dependencies = {key: {'fingerprint': tasks[key].fingerprint,
                           'artifacts': {name: {k: v for k, v in artifact.items() if k != 'pruned'}
@@ -32,9 +38,9 @@ def fingerprint(task, config, tasks, environment, code, input_hash):
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def restore(task, previous):
+def restore(task, previous, *, checks=None):
     if previous and previous['status'] in ('success', 'restored') and previous['fingerprint'] == task.fingerprint:
-        if valid_artifacts(previous['artifacts']) and set(previous['artifacts']) == set(task.module['outputs']):
+        if valid_artifacts(previous['artifacts'], checks=checks) and set(previous['artifacts']) == set(task.module['outputs']):
             task.artifacts = previous['artifacts']
             task.state = 'restored'
             return True

@@ -105,6 +105,8 @@ def validate(config):
         positive(resources["max_jobs"], "max_jobs")
     resources["max_memory"] = size_bytes(resources["max_memory"])
     positive(resources["max_memory"], "max_memory")
+    if config["storage"]["batch_verify"] not in ("auto", "full"):
+        raise ConfigError("storage.batch_verify: auto или full")
     positive(config["storage"]["hash_workers"], "storage.hash_workers")
     config["storage"]["min_free_disk"] = size_bytes(config["storage"]["min_free_disk"])
     if not isinstance(config["errors"]["strategy"], str) or config["errors"]["strategy"] not in STRATEGIES:
