@@ -90,3 +90,103 @@ class ParallelInputHashTests(unittest.TestCase):
         self.reads[0].unlink()
         with self.assertRaises(FileNotFoundError):
             inputs.input_signature(config, self.tasks)
+
+
+class PersistentFastqTests(unittest.TestCase):
+    def setUp(self):
+        from engine.state import State
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = self.root / 'state.sqlite'
+        state = State(self.db)
+        # Reproduce an outdir made before the additive cache table existed.
+        with state.db:
+            state.db.execute('DROP TABLE fastq_checksums')
+        state.close()
+        self.reads = [self.root / (name + '.fq.gz') for name in ('A', 'B', 'C')]
+        for path in self.reads:
+            path.write_bytes(path.name.encode())
+        self.ref = self.root / 'reference'
+        self.ref.write_bytes(b'reference')
+        self.tasks = {'t': SimpleNamespace(module={'external': [str(self.ref)]},
+                      item={'reads': [str(p) for p in [*self.reads, self.reads[0]]]})}
+
+    def scan(self, workers=2, *, reuse=True, progress=None):
+        from contextlib import closing
+        from engine.fastq_cache import FastqCache
+        from engine.state import State
+        config = load_config(overrides={'storage': {'hash_workers': workers}})
+        with closing(State(self.db)) as state:
+            self.cache = FastqCache(state, reuse=reuse)
+            return inputs.input_signature(config, self.tasks, progress, fastq_cache=self.cache)
+
+    def test_old_state_cold_warm_changed_and_forced_reread(self):
+        import os
+        from engine.fastq_cache import FastqCache
+        from engine.storage import digest
+        expected = self.scan()
+        self.assertEqual((self.cache.reused, self.cache.hashed), (0, 3))
+        sizes = Counter()
+        def count(path, n):
+            sizes[path] += n
+        with patch.object(FastqCache, 'read', side_effect=AssertionError('unexpected FASTQ read')):
+            self.assertEqual(self.scan(1, progress=count), expected)
+        self.assertEqual((self.cache.reused, self.cache.hashed), (3, 0))
+        self.assertEqual(sizes[self.ref], self.ref.stat().st_size)
+        self.assertEqual(sum(sizes[p] for p in self.reads), 0)
+
+        a, b, c = self.reads
+        info = a.stat()
+        a.write_bytes(b'x' * info.st_size)
+        os.utime(a, ns=(info.st_atime_ns, info.st_mtime_ns))
+        replaced = self.root / 'replaced'
+        replaced.write_bytes(b.read_bytes())
+        replaced.replace(b)
+        changed = self.scan()
+        self.assertEqual((self.cache.reused, self.cache.hashed), (1, 2))
+        self.assertEqual(changed, dict(expected, **{str(a): digest(a)}))
+        self.assertEqual(self.scan(reuse=False), changed)
+        self.assertEqual((self.cache.reused, self.cache.hashed), (0, 3))
+        self.assertEqual(self.scan(), changed)
+        self.assertEqual(self.cache.reused, 3)
+        c.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.scan()
+
+    def test_interruption_commits_only_completed_files(self):
+        def interrupt(path, count):
+            if count and path == self.reads[1]:
+                raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.scan(1, progress=interrupt)
+        self.scan()
+        self.assertEqual((self.cache.reused, self.cache.hashed), (1, 2))
+
+    def test_change_during_read_is_not_cached(self):
+        def change(path, count):
+            if count and path == self.reads[0]:
+                path.write_bytes(b'changed')
+        with self.assertRaisesRegex(OSError, 'FASTQ изменился'):
+            self.scan(1, progress=change)
+        self.scan()
+        self.assertEqual(self.cache.hashed, 3)
+
+    def test_rechecks_early_hits_before_accepting_manifest(self):
+        self.scan()
+        def change(path, count):
+            if count and path == self.ref:
+                self.reads[0].write_bytes(b'changed during other reads')
+        with self.assertRaisesRegex(OSError, 'FASTQ изменился'):
+            self.scan(1, progress=change)
+        self.scan()
+        self.assertEqual((self.cache.reused, self.cache.hashed), (2, 1))
+
+    def test_malformed_cache_entry_falls_back_to_hashing(self):
+        import sqlite3
+        from contextlib import closing
+        expected = self.scan()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE fastq_checksums SET sha256='broken' WHERE path=?", (str(self.reads[0]),))
+        self.assertEqual(self.scan(), expected)
+        self.assertEqual((self.cache.reused, self.cache.hashed), (2, 1))

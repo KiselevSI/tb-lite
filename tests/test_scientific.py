@@ -442,7 +442,7 @@ class ScientificGraphTests(ScientificFixture):
         from engine.scheduler import run
         c = self.config(benchmark={'enabled': True})
         tasks = plan(c)
-        def terminate(*args):
+        def terminate(*args, **kwargs):
             os.kill(os.getpid(), signal.SIGTERM)
         with patch('engine.scientific.inputs.input_signature', side_effect=terminate):
             with self.assertRaises(KeyboardInterrupt):
@@ -709,6 +709,9 @@ sys.exit(main())
         resumed = subprocess.run(argv + ['--resume', '--outdir', str(out), '--resume-from', '2'],
                                  cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        checks = [line.split('fastq_checksums verified ')[1] for line in (out / 'logs/pipeline.log').read_text().splitlines()
+                  if 'fastq_checksums verified ' in line]
+        self.assertEqual(checks, ['FASTQ: из кэша 0, прочитано заново 1', 'FASTQ: из кэша 1, прочитано заново 0'])
         manifest = json.loads((out / '.tb-lite/publications.json').read_text())['files']
         for sample in 'ABC':
             self.assertIn(f'vcf/{sample}/{sample}.vcf.gz', manifest)

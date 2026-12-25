@@ -153,18 +153,43 @@ def _hash_input(value, progress):
     return tree_files(path, progress) if path.is_dir() else digest(path, progress)
 
 
-def input_signature(config, tasks, progress=None):
-    paths = set()
+def input_signature(config, tasks, progress=None, *, fastq_cache=None):
+    reads, paths = set(), set()
     for task in tasks.values():
         paths.update(task.module.get('external', []))
-        paths.update(task.item.get('reads', []))
+        reads.update(task.item.get('reads', []))
         if task.item.get('vcf'):
             paths.add(task.item['vcf'])
-    ordered = sorted(paths)
-    workers = min(config['storage']['hash_workers'], config['resources']['max_cpus'], len(ordered))
-    if workers <= 1:
-        return {value: _hash_input(value, progress) for value in ordered}
+    paths.update(reads)
+    hashes = fastq_cache.lookup(reads, progress) if fastq_cache else {}
 
+    def read(value, report):
+        if fastq_cache and value in reads:
+            return fastq_cache.read(value, report)
+        return _hash_input(value, report)
+
+    def complete(value, checksum):
+        hashes[value] = checksum
+        if fastq_cache and value in reads:
+            fastq_cache.record(value, checksum)
+
+    remaining = sorted(paths.difference(hashes))
+    workers = min(config['storage']['hash_workers'], config['resources']['max_cpus'], len(remaining))
+    try:
+        if workers <= 1:
+            for value in remaining:
+                complete(value, read(value, progress))
+        else:
+            _parallel_hash(remaining, workers, read, complete, progress)
+        if fastq_cache:
+            fastq_cache.check_stable(progress)
+    finally:
+        if fastq_cache:
+            fastq_cache.flush()
+    return {value: hashes[value] for value in sorted(paths)}
+
+
+def _parallel_hash(paths, workers, read, complete, progress):
     stopped = Event()
     lock = Lock()
     byte_counts = Counter()
@@ -176,20 +201,19 @@ def input_signature(config, tasks, progress=None):
             with lock:
                 byte_counts[path] += count
 
-    remaining = iter(ordered)
+    remaining = iter(paths)
     pending = {}
-    hashes = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         try:
             while True:
                 for value in islice(remaining, workers - len(pending)):
-                    pending[pool.submit(_hash_input, value, on_chunk)] = value
+                    pending[pool.submit(read, value, on_chunk)] = value
                 if not pending:
                     break
                 done, _ = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
                 for future in done:
                     value = pending.pop(future)
-                    hashes[value] = future.result()
+                    complete(value, future.result())
                 # Only the scheduler thread writes progress and benchmark state.
                 if progress is not None:
                     with lock:
@@ -200,4 +224,3 @@ def input_signature(config, tasks, progress=None):
             stopped.set()
             for future in pending:
                 future.cancel()
-    return {value: hashes[value] for value in ordered}

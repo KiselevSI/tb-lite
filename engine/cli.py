@@ -55,6 +55,8 @@ def parser():
     p.add_argument('--machine-profile', choices=('local', 'cluster'))
     p.add_argument('--batch-verify', choices=('auto', 'full'),
                    help='Проверка при закрытии батча: auto использует проверенные файлы, full перечитывает их')
+    p.add_argument('--rehash-fastq', action='store_true',
+                   help='В этом запуске заново прочитать все исходные FASTQ для SHA-256')
     p.add_argument('--hash-workers', type=int, metavar='N',
                    help='Проверять SHA-256 до N входных файлов одновременно (по умолчанию 8, в пределах --max-cpus)')
     for flag in ('max-cpus', 'max-jobs', 'max-retries'):
@@ -195,7 +197,7 @@ def main(argv=None):
         if not config['outdir']:
             raise ConfigError('Для запуска нужен --outdir')
         from .scheduler import run
-        return run(config, tasks, resume=bool(args.resume))
+        return run(config, tasks, resume=bool(args.resume), rehash_fastq=args.rehash_fastq)
     except KeyboardInterrupt:
         return 130
     except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:

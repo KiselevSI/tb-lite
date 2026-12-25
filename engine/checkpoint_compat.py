@@ -17,6 +17,15 @@ _EQUIVALENT = {
     ('engine/scientific/batch_cache.py',
      'be8c5c2abd536dac0f16a10dbcf60164a066706c47898634d5afce45c68fe78f'):
         '2593c149501aaaaaee5d790626920dff215dfa63ee160b8dbf907eb5db3b8f95',
+    ('engine/scheduler.py',
+     '5f4e20e82f65d8ffcbb3b5aa48e6aa1309b680560385ac3b14e25a7fa70a5260'):
+        '66f964ec2048a053223ac1091aefd38bac36cfe1ad02739e5f617b1ad1ee7cb1',
+    ('engine/storage.py',
+     'aabdc6d73322f71c03d80818e967dd1ffc850d25a1dc9d6fd60bbb4f20927b50'):
+        '4604b72eed513d502bfd900baef6bd1ace4e001b9dc420ce89c11213fb70a8ea',
+    ('engine/scientific/inputs.py',
+     'b04031fc9b5b156da3b277b9c92c4d54815507c7b13f93ad37c402bef3da2dd5'):
+        '3dd6ba62b06a67b96be7bf91b0b9e439ed13dada5781e6ab64254eeffe18cb92',
 }
 
 

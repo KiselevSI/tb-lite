@@ -39,6 +39,8 @@ class State:
                     PRAGMA user_version=1;
                 ''')
             self.db.row_factory = sqlite3.Row
+            self.db.execute('CREATE TABLE IF NOT EXISTS fastq_checksums '
+                            '(path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL)')
             self.db.execute('CREATE TABLE IF NOT EXISTS task_usage (run TEXT, key TEXT, attempt INTEGER, data TEXT, PRIMARY KEY(run,key,attempt))')
             self.db.execute('CREATE TABLE IF NOT EXISTS publication_context (path TEXT PRIMARY KEY, workflow TEXT)')
             self.db.execute('CREATE TABLE IF NOT EXISTS batch_checkpoints (number INTEGER PRIMARY KEY, payload TEXT)')
@@ -59,6 +61,14 @@ class State:
     def finish_run(self, run, status):
         with self.db:
             self.db.execute('UPDATE runs SET ended=?,status=? WHERE id=?', (time.time(), status, run))
+
+    def fastq_checksums(self):
+        rows = self.db.execute('SELECT path, stamp, sha256 FROM fastq_checksums')
+        return {row['path']: (row['stamp'], row['sha256']) for row in rows}
+
+    def save_fastq_checksums(self, rows):
+        with self.db:
+            self.db.executemany('INSERT OR REPLACE INTO fastq_checksums (path, stamp, sha256) VALUES (?,?,?)', rows)
 
     def previous(self, key):
         row = self.db.execute('SELECT * FROM tasks WHERE key=?', (key,)).fetchone()

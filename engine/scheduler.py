@@ -30,7 +30,7 @@ class TaskFailure(RuntimeError):
     pass
 
 
-def run(config, tasks, environments=None, resume=False):
+def run(config, tasks, environments=None, resume=False, *, rehash_fastq=False):
     config = dict(config, outdir=str(safe_path(config['outdir'])))
     out = Path(config['outdir'])
     budget = Resources(**config['resources'])
@@ -99,7 +99,7 @@ def run(config, tasks, environments=None, resume=False):
             if config['benchmark']['enabled']:
                 meter = Benchmark(safe_path(out / 'benchmark' / run_id), config['benchmark']['interval'], resume)
             return _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id,
-                            with_state, lock_fds, started, meter)
+                            with_state, lock_fds, started, meter, rehash_fastq)
         except BaseException as exc:
             # Also cover setup/restoration failures before any worker was launched.
             phase = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'failed'
@@ -134,7 +134,7 @@ def run(config, tasks, environments=None, resume=False):
                 signal.signal(signum, previous)
 
 
-def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter):
+def _execute(config, tasks, environments, resume, out, budget, code, input_hash, run_id, state, lock_fds, started, meter, rehash_fastq):
     run_work = safe_path(out / '.tb-lite-work' / run_id)
     run_work.mkdir(parents=True)
     (run_work / '.owned').touch()
@@ -157,7 +157,9 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
     used_environments = set()
 
     if config['workflow'] not in ('demo', 'custom'):
+        from .fastq_cache import FastqCache
         from .scientific.inputs import input_signature
+        fastq_cache = FastqCache(state, reuse=resume and not rehash_fastq)
         hash_updated, hash_bytes = 0, 0
         def hash_progress(path, count):
             nonlocal hash_updated, hash_bytes
@@ -166,12 +168,17 @@ def _execute(config, tasks, environments, resume, out, budget, code, input_hash,
             if now - hash_updated < config['display']['refresh_interval']:
                 return
             hash_updated = now
-            message = f'Проверка SHA-256 входов: {hash_bytes / 1024**3:.2f} GiB · {Path(path).name}'
+            message = (f'Проверка SHA-256 входов: прочитано {hash_bytes / 1024**3:.2f} GiB · '
+                       f'FASTQ из кэша {fastq_cache.reused} · {Path(path).name}')
             atomic_json(out / '.tb-lite/status.json', snapshot(tasks, config, budget, run_id, phase,
                         started, [message], recovery, host.read(out)))
             if meter:
                 meter.sample(tasks)
-        input_hash = input_signature(config, tasks, hash_progress)
+        input_hash = input_signature(config, tasks, hash_progress, fastq_cache=fastq_cache)
+        if fastq_cache.stamps:
+            message = f'FASTQ: из кэша {fastq_cache.reused}, прочитано заново {fastq_cache.hashed}'
+            events.append(message)
+            logs.event('fastq_checksums', 'verified', message)
 
     from .scientific.batch_cache import BatchCache
     last_update = 0

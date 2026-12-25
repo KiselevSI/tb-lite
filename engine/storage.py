@@ -13,16 +13,20 @@ from pathlib import Path
 
 
 def digest(path, progress=None):
-    value = hashlib.sha256()
     with Path(path).open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            value.update(chunk)
-            if progress:
-                progress(path, len(chunk))
+        return stream_digest(stream, path, progress)
+
+
+def stream_digest(stream, path, progress=None):
+    value = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        value.update(chunk)
+        if progress:
+            progress(path, len(chunk))
     return value.hexdigest()
 
 
-def _file_stamp(info):
+def file_stamp(info):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('Ожидался обычный файл')
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -36,13 +40,13 @@ class FileChecks:
         self.progress = progress
 
     def checksum(self, path, progress=None):
-        before = _file_stamp(path.lstat())
+        before = file_stamp(path.lstat())
         if before in self.verified:
             if self.progress:
                 self.progress(path, 0)
             return self.verified[before]
         checksum = digest(path, progress or self.progress)
-        if _file_stamp(path.lstat()) != before:
+        if file_stamp(path.lstat()) != before:
             raise OSError(f'Файл изменился во время проверки: {path}')
         self.verified[before] = checksum
         return checksum
@@ -57,11 +61,11 @@ class FileChecks:
         if value.hexdigest() != expected:
             raise OSError(f'Файл изменился во время публикации: {source}')
         stream.flush()
-        return _file_stamp(os.fstat(stream.fileno()))
+        return file_stamp(os.fstat(stream.fileno()))
 
     def published(self, dest, copied, checksum):
         # rename can change ctime. Check identity, size and mtime of the copy.
-        current = _file_stamp(dest.lstat())
+        current = file_stamp(dest.lstat())
         if current[:-1] != copied[:-1]:
             raise OSError(f'Файл изменился во время публикации: {dest}')
         self.verified[current] = checksum
